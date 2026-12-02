@@ -10,8 +10,9 @@ repos), plus the generic SAE J1979 PIDs every OBD-II car speaks.
 - **Home Assistant**: one MQTT-discovered device per car, sensors for the useful signals, trip and fault entities,
   and DPF regen entities on diesels.
 - **Read-only by construction**: the app can't clear codes, write coding or run ECU routines (see *Safety*).
-- **iPhone (preview)**: an iOS app for Bluetooth LE ELM327 adapters, installed with AltStore, sends drives to the
-  CarMonitor HA integration. See the wiki's *iPhone* page.
+- **iPhone (preview)**: an iOS app for Bluetooth LE ELM327 adapters, installed with AltStore or SideStore, sends drives to the
+  CarMonitor HA integration. Add this source URL to get updates:
+  `https://github.com/alex1075/carmonitor/releases/latest/download/altstore.json`. See the wiki's *iPhone* page.
 
 Docs: see the [wiki](../../wiki) (sources in `docs/wiki/`). Licence: [MIT](LICENSE) for the code; OBDb data is CC BY-SA 4.0.
 

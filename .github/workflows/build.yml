@@ -87,12 +87,50 @@ jobs:
         with:
           name: carmonitor-ipa
           path: apk
+      - name: Generate AltStore/SideStore source (altstore.json)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          # Optional: set to a public PNG URL once the repo has an app icon.
+          ICON_URL: ""
+        run: |
+          python3 - <<'EOF'
+          import datetime, json, os
+          tag, repo = os.environ["TAG"], os.environ["REPO"]
+          ipa = "apk/CarMonitor.ipa"
+          app = {
+              "name": "CarMonitor",
+              "bundleIdentifier": "uk.co.ashunt.carmonitor",
+              "developerName": "Alex Hunt",
+              "subtitle": "BLE ELM327 car monitor",
+              "localizedDescription": "Log OBD-II data from a Bluetooth LE ELM327 adapter and send drives to Home Assistant.",
+              "tintColor": "3B82F6",
+              "versions": [{
+                  "version": tag.lstrip("v"),
+                  "date": datetime.date.today().isoformat(),
+                  "size": os.path.getsize(ipa),
+                  "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/CarMonitor.ipa",
+                  "minOSVersion": "17.0",
+              }],
+          }
+          if os.environ.get("ICON_URL"):
+              app["iconURL"] = os.environ["ICON_URL"]
+          source = {
+              "name": "CarMonitor",
+              "identifier": "uk.co.ashunt.carmonitor.source",
+              "apps": [app],
+          }
+          with open("apk/altstore.json", "w") as f:
+              json.dump(source, f, indent=2)
+          EOF
+          cat apk/altstore.json
       - name: Release - Obtainium tracks these
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             apk/*.apk
             apk/*.ipa
+            apk/altstore.json
 
   ha-integration:
     runs-on: ubuntu-latest
