@@ -80,6 +80,7 @@ class UiModel {
     var vehicleSub by mutableStateOf("")
     var vin by mutableStateOf<String?>(null)
     var tank by mutableStateOf("")
+    var assumedLambda by mutableStateOf("")
     var dongle by mutableStateOf("No dongle selected")
     var carTrigger by mutableStateOf("")
     var linked by mutableStateOf(false)
@@ -114,6 +115,7 @@ interface Actions {
     fun discover(sweep: Boolean)
     fun chooseVehicle(); fun genericVehicle()
     fun setTank(v: String)
+    fun setAssumedLambda(v: String)
     fun chooseDongle(); fun scanAndPair(); fun scanBle()
     fun setAutostart(on: Boolean); fun chooseCarDevices(); fun linkCompanion()
     fun importProfile(); fun exportProfile()
@@ -365,6 +367,10 @@ fun CarScreen(m: UiModel, a: Actions) {
             OutlinedTextField(m.tank, { m.tank = it; a.setTank(it) }, Modifier.fillMaxWidth(),
                 label = { Text("Fuel tank (litres)") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            OutlinedTextField(m.assumedLambda, { m.assumedLambda = it; a.setAssumedLambda(it) }, Modifier.fillMaxWidth(),
+                label = { Text("Assumed lambda (diesel)") }, singleLine = true,
+                supportingText = { Text("Used for the airflow fuel estimate when the car reports no lambda or O2. 1.8 suits city driving; 0 turns it off. Applies from the next start.") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = a::chooseVehicle) { Text("Change vehicle") }
                 TextButton(onClick = a::genericVehicle) { Text("Generic OBD-II") }

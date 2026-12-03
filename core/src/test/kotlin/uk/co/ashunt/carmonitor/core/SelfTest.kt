@@ -360,7 +360,12 @@ object SelfTest {
         val overrun = FuelTracker(FuelType.DIESEL, 56.0, null).also { it.update(0, { k -> mapOf("MAFA" to 20.0, "O2S11_PCT" to 20.7)[k] }, 80.0) }
         eq(overrun.rateLh, 0.0, "overrun fuel cut ≈ 0")
         val bogus = FuelTracker(FuelType.DIESEL, 56.0, null).also { it.update(0, { k -> mapOf("MAFA" to 6.0, "O2S11_PCT" to 60.0, "CX5_OXY" to 60.0)[k] }, 0.0) }
-        eq(bogus.rateLh, null, "impossible O2 (60 %) rejected, as seen on the real CX-5")
+        eq(bogus.source, FuelSource.ESTIMATED_MAF_ASSUMED, "impossible O2 (60 %) rejected, falls back to the assumed lambda")
+        check(bogus.rateLh!! in 0.9..1.1, "assumed λ 1.8 at 6 g/s ≈ 1.0 L/h: ${bogus.rateLh}")
+        val custom = FuelTracker(FuelType.DIESEL, 56.0, null, assumedLambda = 2.4).also { it.update(0, { k -> mapOf("MAFA" to 6.0)[k] }, 0.0) }
+        check(custom.rateLh!! in 0.7..0.8, "assumed λ 2.4 at 6 g/s ≈ 0.75 L/h: ${custom.rateLh}")
+        eq(FuelTracker(FuelType.DIESEL, 56.0, null, assumedLambda = null).also { it.update(0, { k -> mapOf("MAFA" to 6.0)[k] }, 0.0) }.rateLh, null, "fallback can be switched off")
+        eq(FuelTracker(FuelType.PETROL, 56.0, null).also { it.update(0, { k -> mapOf("MAFA" to 6.0)[k] }, 0.0) }.rateLh, null, "no assumed lambda for petrol")
 
         // unit: fuel-level mode with fill-to-fill and a refuel between drives
         val lv = FuelTracker(FuelType.DIESEL, 56.0, null)

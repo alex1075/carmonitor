@@ -38,12 +38,15 @@ Everything is announced through MQTT discovery under one device (`carmonitor_<sl
 | `<base>/fuel/trip_used_l`, `…/trip_l100km`, `…/trip_mpg` | this trip |
 | `<base>/fuel/average_l100km` | long-run average (fill-to-fill when level-based) |
 | `<base>/fuel/remaining_l`, `<base>/fuel/range_km` | tank contents and estimated range |
-| `<base>/fuel/source` | `measured`, `estimated_maf_lambda`, `estimated_maf_o2`, `fuel_level` or `none` |
+| `<base>/fuel/source` | `measured`, `estimated_maf_lambda`, `estimated_maf_o2`, `estimated_maf_assumed`, `fuel_level` or `none` |
 
 How it's worked out, best first:
 1. **Measured** fuel rate (J1979 `015E` / `019D`, or a manufacturer PID).
 2. **Estimate** from mass air flow and standard wide-band lambda / O2 % (`018C`):
    λ ≈ 20.9 / (20.9 − O2 %), fuel = MAF / (14.5 × λ) for diesel. Expect about ±10 %.
+   Diesels that report neither (the Mazda CX-5 2.2d) get the same formula with an assumed λ of 1.8
+   (`estimated_maf_assumed`, about ±20 %); it never feeds the fill-to-fill average. Change the λ under Car → Assumed lambda
+   (1.0–6.0, 0 = off); it applies from the next logger start.
 3. **Fuel level**: the level is median-smoothed (fuel sloshes) and gives litres per trip plus a *fill-to-fill* average
    that resets when it sees a refuel (> 4 L jump), even one made while parked. There's no instant economy in this mode.
 
