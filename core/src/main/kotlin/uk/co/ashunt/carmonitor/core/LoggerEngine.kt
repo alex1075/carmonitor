@@ -36,6 +36,8 @@ data class LoggerConfig(
     /** Poll the discovery sweep's unidentified DIDs and log them raw (CSV + diagnostic sensors). */
     val logSweepHits: Boolean = true,
     val cylinders: Int = 4,
+    /** Diesel only: lambda assumed for the airflow fuel estimate when the car reports no lambda / O2 % (null = off). */
+    val assumedLambda: Double? = 1.8,
     /** Poll tiers: dashboard/trip/fuel signals fast, HA-visible ones medium, diagnostics slow. The fast tier
      *  stretches itself if it would take more than half the adapter's time (see LoggerEngine.fastEveryMs). */
     val fastMs: Long = 500,
@@ -216,7 +218,7 @@ class LoggerEngine(
     val lastGoodReplyMs get() = lastGoodReply
     private var lastDtc = 0L
     var regenActive = false; private set
-    val fuel = FuelTracker(cfg.fuelType, cfg.tankLitres, cfg.longRunLPer100, cfg.cylinders).also { f -> cfg.fuelState?.let { f.restore(it) } }
+    val fuel = FuelTracker(cfg.fuelType, cfg.tankLitres, cfg.longRunLPer100, cfg.cylinders, cfg.assumedLambda).also { f -> cfg.fuelState?.let { f.restore(it) } }
     private val fuelVal: (String) -> Double? = { id -> if (isValidatedSignal(id)) num(id) else null }
 
     val pollCount get() = polled.size

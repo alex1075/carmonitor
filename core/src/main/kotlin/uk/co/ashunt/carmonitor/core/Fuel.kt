@@ -6,7 +6,7 @@ enum class FuelType(val stoichAfr: Double, val densityGPerL: Double) {
 }
 
 /** How fuel use is being measured (published so HA can show how far to trust it). */
-enum class FuelSource { MEASURED, INJECTION_QUANTITY, ESTIMATED_MAF_LAMBDA, ESTIMATED_MAF_O2, FUEL_LEVEL, NONE }
+enum class FuelSource { MEASURED, INJECTION_QUANTITY, ESTIMATED_MAF_LAMBDA, ESTIMATED_MAF_O2, ESTIMATED_MAF_ASSUMED, FUEL_LEVEL, NONE }
 
 /**
  * Fuel rate, economy, remaining fuel and range from whatever the car offers, best first:
@@ -16,6 +16,9 @@ enum class FuelSource { MEASURED, INJECTION_QUANTITY, ESTIMATED_MAF_LAMBDA, ESTI
  *       λ ≈ 20.9 / (20.9 − O2%),  fuel = MAF / (AFR_stoich × λ). Roughly ±10 % on a diesel.
  *     Values outside physical limits (O2 > 20.95 %, λ outside 0.6–20) are rejected, so a mis-scaled
  *     PID can't produce nonsense.
+ *  2b. diesel with airflow but no usable lambda / O2 % (the CX-5 reports neither): same formula with a fixed
+ *     typical city-driving lambda ([assumedLambda], default 1.8). Crude (±20 %): good for comparing drives
+ *     and a rough economy figure, and it never feeds the long-run average, which stays fill-to-fill.
  *  3. fuel level: per-trip litres from the smoothed level, plus a fill-to-fill long-run average
  *     that resets on refuelling. No instant economy in this mode.
  * Remaining = cluster litres if reported, else smoothed level % × tank size.
@@ -27,6 +30,8 @@ class FuelTracker(
     /** Long-run average consumption carried between drives (L/100 km), or null if unknown yet. */
     var longRunLPer100: Double?,
     private val cylinders: Int = 4,
+    /** Diesel only: lambda assumed when the car reports no lambda / O2 %; null turns the fallback off. */
+    private val assumedLambda: Double? = 1.8,
 ) {
     var source = FuelSource.NONE; private set
     var rateLh: Double? = null; private set
@@ -72,6 +77,7 @@ class FuelTracker(
     fun endTrip() {
         fillToFillLPer100?.let { if (it in 1.0..40.0) { longRunLPer100 = it; return } }
         if (levelMode) return                       // single-trip level deltas are too coarse
+        if (source == FuelSource.ESTIMATED_MAF_ASSUMED) return   // assumed lambda is too crude to seed the average
         val t = tripLPer100 ?: return
         if (tripKm < 2.0 || t !in 1.0..40.0) return
         val prev = longRunLPer100
@@ -133,6 +139,7 @@ class FuelTracker(
                 source = FuelSource.ESTIMATED_MAF_O2
                 return if (o2 > 20.3) 0.0 else gps(maf, (20.9 / (20.9 - o2)).coerceAtMost(20.0))   // overrun ≈ fuel cut
             }
+            if (fuel == FuelType.DIESEL) assumedLambda?.let { source = FuelSource.ESTIMATED_MAF_ASSUMED; return gps(maf, it) }
         }
         source = FuelSource.NONE
         return null

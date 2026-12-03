@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity(), Actions {
         model.vehicleSub = listOfNotNull(prefs.modelYear.toString(),
             if (v != null) prefs.signalsetFile + (if (prefs.hasSignalset()) "" else " (not downloaded)") else "SAE J1979 only").joinToString(" · ")
         model.tank = if (prefs.tankLitres > 0) "%.0f".format(prefs.tankLitres) else ""
+        model.assumedLambda = "%.1f".format(java.util.Locale.ROOT, prefs.assumedLambda)
         val p = prefs.profile()
         model.vin = p?.vin
         model.supported = p?.results?.values?.count { it.support.name == "SUPPORTED" } ?: 0
@@ -199,6 +200,11 @@ class MainActivity : ComponentActivity(), Actions {
             .setNegativeButton("Cancel", null).show()
     }
     override fun setTank(v: String) { prefs.tankLitres = v.toDoubleOrNull() ?: 0.0 }
+    /** Blank = default 1.8; 0 = off; otherwise a plausible diesel lambda (1.0-6.0). Anything else (mid-typing) is ignored. */
+    override fun setAssumedLambda(v: String) {
+        val x = if (v.isBlank()) 1.8 else v.replace(',', '.').toDoubleOrNull() ?: return
+        if (x == 0.0 || x in 1.0..6.0) prefs.assumedLambda = x
+    }
     @SuppressLint("MissingPermission")
     override fun chooseDongle() {
         val list = bonded()
@@ -640,7 +646,11 @@ class MainActivity : ComponentActivity(), Actions {
 
         val dlg = AlertDialog.Builder(this).setTitle("Connection settings")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Save") { _, _ -> store(); toast("Saved. Stop/Start the logger to apply.") }
+            .setPositiveButton("Save") { _, _ ->
+                store()
+                startService(Intent(this, ObdService::class.java).setAction(ObdService.ACTION_RELOAD))
+                toast("Saved and applied.")
+            }
             .setNeutralButton("Test", null)
             .setNegativeButton("Cancel", null)
             .show()

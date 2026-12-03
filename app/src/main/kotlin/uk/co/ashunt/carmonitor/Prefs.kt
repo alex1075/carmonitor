@@ -160,6 +160,10 @@ class Prefs(private val ctx: Context) {
     var tankLitres: Double
         get() = sp.getFloat("tank", 0f).toDouble()
         set(v) = sp.edit().putFloat("tank", v.toFloat()).apply()
+    /** Diesel with no lambda / O2 % PID: lambda assumed for the airflow fuel estimate. 0 = off. */
+    var assumedLambda: Double
+        get() = sp.getFloat("lambda", 1.8f).toDouble()
+        set(v) = sp.edit().putFloat("lambda", v.toFloat()).apply()
     /** FuelTracker state (long-run average, fill-to-fill baseline) carried between drives. */
     var fuelState: Map<String, Any?>
         get() = try { uk.co.ashunt.carmonitor.core.MiniJson.obj(str("fuelstate", "{}")) } catch (_: Exception) { emptyMap() }
@@ -169,6 +173,7 @@ class Prefs(private val ctx: Context) {
     fun loggerConfig(vin: String? = null) = LoggerConfig(
         publishAll = publishAll, publishCandidates = publishCandidates,
         tankLitres = tankLitres.takeIf { it > 0 },
+        assumedLambda = assumedLambda.takeIf { it > 0 },
         fuelState = fuelState,
         logSweepHits = logSweepHits,
         pollPlan = vin?.let { pollPlan(it) }?.tiers ?: emptyMap(),
