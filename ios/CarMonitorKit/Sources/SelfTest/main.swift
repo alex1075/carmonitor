@@ -9,6 +9,7 @@ let suites: [(String, () async throws -> Void)] = [
     ("catalog", catalogTests),
     ("pollplan", pollPlanTests),
     ("slots", slotTests),
+    ("sweep", sweepTests),
 ]
 for (name, run) in suites {
     do { try await run() } catch { failed += 1; print("FAIL \(name): threw \(error)") }

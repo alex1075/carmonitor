@@ -65,3 +65,65 @@ public enum Vin {
         return s.count == 17 ? s.uppercased() : nil
     }
 }
+
+/// Discovery-sweep hits (DIDs no signalset describes) for one car, as the Android app stores them: from an exported
+/// profile ("carmonitor-profile-…", its "sweepHits") or a per-VIN sweep file ({"vin", "sweepHits"}). The iPhone
+/// app has no sweep of its own, so importing these is how it learns which extra DIDs answer.
+public struct SweepHits: Sendable, Equatable {
+    public let vin: String
+    public let keys: [String]
+    /// Mode 01 / signalset commands the profile found supported (lets the phone skip discovery).
+    public let supported: [String]
+    public let modelYear: Int?
+
+    public init(vin: String, keys: [String], supported: [String] = [], modelYear: Int? = nil) {
+        self.vin = vin; self.keys = keys; self.supported = supported; self.modelYear = modelYear
+    }
+
+    public static func fromJson(_ data: Data) throws -> SweepHits {
+        guard let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PollPlan.Invalid(message: "not a JSON object") }
+        if let f = m["format"] as? String, f.hasPrefix("carmonitor-pollplan") {
+            throw PollPlan.Invalid(message: "that's a poll plan: use Import poll plan")
+        }
+        guard let vin = (m["vin"] as? String)?.trimmingCharacters(in: .whitespaces), !vin.isEmpty else {
+            throw PollPlan.Invalid(message: "no VIN in the file (discover on the Android app first)")
+        }
+        let hits = (m["sweepHits"] as? [[String: Any]] ?? []).compactMap { $0["key"] as? String }.map { $0.uppercased() }
+            .filter { $0.range(of: "^[0-9A-F]{3}:22[0-9A-F]{4}$", options: .regularExpression) != nil }
+        let supported = (m["results"] as? [[String: Any]] ?? []).filter { $0["support"] as? String == "SUPPORTED" }
+            .compactMap { $0["key"] as? String }
+        if hits.isEmpty && supported.isEmpty { throw PollPlan.Invalid(message: "no sweep hits or discovery results in the file") }
+        return SweepHits(vin: vin, keys: Array(Set(hits)).sorted(), supported: supported, modelYear: (m["modelYear"] as? NSNumber)?.intValue)
+    }
+
+    public func toJson() -> Data {
+        let body: [String: Any] = ["vin": vin, "sweepHits": keys.map { ["key": $0] }]
+        return (try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    }
+
+    public static func load(dir: URL, vin: String) -> SweepHits? {
+        (try? Data(contentsOf: dir.appendingPathComponent(PollPlan.fileName(vin: vin)))).flatMap { try? fromJson($0) }
+    }
+    /// Only ever added to, like Android's per-VIN sweep file.
+    public func merged(into dir: URL) throws -> SweepHits {
+        let old = SweepHits.load(dir: dir, vin: vin)?.keys ?? []
+        let all = SweepHits(vin: vin, keys: Array(Set(old + keys)).sorted())
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try all.toJson().write(to: dir.appendingPathComponent(PollPlan.fileName(vin: vin)))
+        return all
+    }
+
+    /// Sweep hits that no signalset describes, as raw 16-bit candidates (Android LoggerEngine.buildPolled):
+    /// unvalidated, so every reading goes to the CSV with its raw hex, slow tier unless a poll plan says otherwise.
+    public static func commands(_ keys: [String], except known: Set<String>) -> [Command] {
+        keys.filter { !known.contains($0) }.compactMap { key in
+            let p = key.split(separator: ":").map(String.init)
+            guard p.count == 2, p[1].hasPrefix("22"), p[1].count == 6 else { return nil }
+            let hdr = p[0], did = String(p[1].dropFirst(2))
+            var fmt = Fmt(); fmt.len = 16
+            return Command(hdr: hdr, rax: SignalSet.defaultRx(hdr), service: "22", pid: did, freq: 10, filter: nil,
+                           debug: true, validated: false, source: "sweep",
+                           signals: [Signal(id: "SWEEP_\(hdr)_\(did)", name: "Sweep \(key)", path: "Sweep", fmt: fmt, hidden: false, suggestedMetric: nil)])
+        }
+    }
+}

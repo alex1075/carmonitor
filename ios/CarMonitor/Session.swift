@@ -40,6 +40,7 @@ final class Session: ObservableObject {
 
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     static var plansDir: URL { docs.appendingPathComponent("pollplans") }
+    static var sweepDir: URL { docs.appendingPathComponent("sweep") }
     static var catalogFile: URL { docs.appendingPathComponent("obdb/catalog.json") }
     static var drivesDir: URL {
         let d = docs.appendingPathComponent("drives")
@@ -132,7 +133,11 @@ final class Session: ObservableObject {
                     ble.disconnect()
                     try await Task.sleep(for: .seconds(10)); continue
                 }
-                let used = cmds.filter { keys.contains($0.key) }
+                // Sweep hits imported from the Android app: raw candidates the signalsets don't describe.
+                let sweep = settings.vin.isEmpty ? [] : SweepHits.commands(SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys ?? [],
+                                                                           except: Set(cmds.map { $0.key }))
+                let used = cmds.filter { keys.contains($0.key) } + sweep
+                if !sweep.isEmpty { log("polling \(sweep.count) sweep hits as raw candidates") }
                 // An adapter powered from the OBD port stays up with the engine off: only start a drive (CSV, GPS)
                 // when the car actually answers.
                 if let c = used.first(where: { $0.service == "01" }) ?? used.first,
@@ -157,7 +162,7 @@ final class Session: ObservableObject {
                         if Session.speedIds.contains(id), let kmh = num { self.addSpeed(kmh, at) }
                     }
                 }
-                await logger.use(supported: keys)
+                await logger.use(supported: keys + sweep.map { $0.key })
                 let t = await logger.tierCounts()
                 tiers = "\(t.fast) fast · \(t.medium) medium · \(t.slow) slow" + (plan.isEmpty ? "" : " (poll plan)")
                     + (settings.pollMode == "slots" ? " · slots \(settings.fastSlots)/\(settings.mediumSlots)/\(6 - settings.fastSlots - settings.mediumSlots)" : "")
@@ -394,6 +399,29 @@ final class Session: ObservableObject {
             objectWillChange.send()
             return "\(key) → \(tier.flatMap { PollPlan.names[$0] } ?? "default"). Applies from the next connect."
         } catch { return error.localizedDescription }
+    }
+
+    var sweepCount: Int { settings.vin.isEmpty ? 0 : SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys.count ?? 0 }
+
+    /// Import an Android profile export (or per-VIN sweep file): its sweep hits are polled from the next connect,
+    /// and its VIN and discovery results are used if the phone has none yet.
+    func importProfile(_ url: URL) -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let h = try SweepHits.fromJson(try Data(contentsOf: url))
+            if !settings.vin.isEmpty && settings.vin != h.vin {
+                return "That profile is for \(h.vin), but this car is \(settings.vin): not imported"
+            }
+            if settings.vin.isEmpty { settings.vin = h.vin }
+            if settings.year == 0, let y = h.modelYear { settings.year = y }
+            let all = try h.merged(into: Session.sweepDir)
+            log("profile imported for \(h.vin): \(h.keys.count) sweep hits (\(all.keys.count) kept)")
+            objectWillChange.send()
+            return "\(all.keys.count) sweep hits for \(h.vin): polled as raw candidates from the next connect. Touch and hold one in Live data to poll it faster."
+        } catch {
+            return "Couldn't import: \(error.localizedDescription)"
+        }
     }
 
     func removePlan() {

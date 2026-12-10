@@ -61,3 +61,27 @@ func slotTests() async throws {
     eq(sent.filter { $0.hasPrefix("010C") }.count, 5, "fast PID gets its slots plus the empty medium tier's: \(sent)")
     eq(sent.filter { $0.hasPrefix("22042B") }.count, 1, "slow DID gets one slot per round")
 }
+
+func sweepTests() async throws {
+    let profile = #"{"format":"carmonitor-profile-3","vin":"JMZKFGW2600608992","modelYear":2019,"results":[{"key":"7E0:010C","support":"SUPPORTED"},{"key":"7E0:0105","support":"NO_RESPONSE"}],"sweepHits":[{"key":"7E0:22DAAA","raw":"0102"},{"key":"7e0:22daab"},{"key":"7E0:1902"}]}"#
+    let h = try SweepHits.fromJson(Data(profile.utf8))
+    eq(h.vin, "JMZKFGW2600608992", "sweep VIN")
+    eq(h.keys, ["7E0:22DAAA", "7E0:22DAAB"], "only 22 DIDs kept, upper-cased")
+    eq(h.supported, ["7E0:010C"], "supported discovery results")
+    eq(h.modelYear, 2019, "model year")
+    do { _ = try SweepHits.fromJson(Data(#"{"format":"carmonitor-pollplan-1","vin":"X","tiers":{}}"#.utf8)); check(false, "poll plan accepted as profile") }
+    catch { check("\(error)".contains("poll plan"), "poll plan refused with a pointer") }
+
+    let cmds = SweepHits.commands(h.keys, except: ["7E0:22DAAB"])
+    eq(cmds.map { $0.key }, ["7E0:22DAAA"], "known DIDs not duplicated")
+    eq(cmds.first?.rax, "7E8", "reply header")
+    eq(cmds.first.map { Logger.tier($0) }, 0, "sweep candidates are slow by default")
+    eq(cmds.first.map { Logger.tier($0, plan: ["7E0:22DAAA": 2]) }, 2, "a poll plan can make them fast")
+    check(cmds.allSatisfy { RequestGuard.isAllowed($0.request) }, "sweep requests are read-only")
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cm-sweep-" + UUID().uuidString)
+    _ = try h.merged(into: dir)
+    let both = try SweepHits(vin: h.vin, keys: ["7E0:22F40D"]).merged(into: dir)
+    eq(both.keys, ["7E0:22DAAA", "7E0:22DAAB", "7E0:22F40D"], "per-VIN hits only grow")
+    try? FileManager.default.removeItem(at: dir)
+}

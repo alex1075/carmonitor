@@ -215,6 +215,7 @@ struct CarView: View {
     @State private var tank = ""
     @State private var auto = false
     @State private var importing = false
+    @State private var importKind = "plan"
     @State private var mode = "auto"
     @State private var fast = 3
     @State private var medium = 2
@@ -305,13 +306,19 @@ struct CarView: View {
                 Section {
                     Text(s.planNote)
                     if !s.tiers.isEmpty { Text("Polling now: " + s.tiers).font(.caption).foregroundStyle(.secondary) }
-                    Button("Import poll plan…") { importing = true }
+                    Button("Import poll plan…") { importKind = "plan"; importing = true }
                     if let f = s.planFile {
                         ShareLink("Export poll plan", item: f)
                         Button("Remove this car's plan", role: .destructive) { s.removePlan(); message = "Poll plan removed" }
                     }
                 } header: { Text("Poll plan") } footer: {
                     Text("Moves commands between fast, medium and slow. Import a carmonitor-pollplan-1 JSON (as the Android app exports), or touch and hold a signal in Live data. Kept per VIN; applies from the next connect.")
+                }
+                Section {
+                    Text(s.sweepCount == 0 ? "No sweep hits for this car" : "\(s.sweepCount) sweep hits polled as raw candidates")
+                    Button("Import profile from Android…") { importKind = "profile"; importing = true }
+                } header: { Text("Sweep hits") } footer: {
+                    Text("The iPhone app can't sweep for unknown DIDs. Export the profile on the Android app (Car → Export profile) and import it here: its sweep hits (22DAAA…) get polled too, so poll plans that use them work.")
                 }
                 Section {
                     Button("Rediscover supported signals") {
@@ -323,7 +330,7 @@ struct CarView: View {
             .navigationTitle("Car")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText, .data]) { r in
                 switch r {
-                case .success(let url): message = s.importPlan(url)
+                case .success(let url): message = importKind == "profile" ? s.importProfile(url) : s.importPlan(url)
                 case .failure(let e): message = e.localizedDescription
                 }
             }
