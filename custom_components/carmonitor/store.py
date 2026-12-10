@@ -1,4 +1,6 @@
 import bisect
+import json
+import re
 import sqlite3
 import threading
 
@@ -7,6 +9,8 @@ SCHEMA = [
     'CREATE TABLE IF NOT EXISTS rows (drive TEXT, ts INTEGER, sig TEXT, num REAL, txt TEXT, PRIMARY KEY (drive, ts, sig)) WITHOUT ROWID',
     'CREATE TABLE IF NOT EXISTS drives (drive TEXT PRIMARY KEY, first_ts INTEGER, last_ts INTEGER)',
     'CREATE TABLE IF NOT EXISTS signals (sig TEXT PRIMARY KEY, name TEXT, unit TEXT, expire INTEGER, text INTEGER)',
+    # Per car: discovery sweep hits (JSON list, only ever added to) and the poll plan (JSON object or NULL).
+    'CREATE TABLE IF NOT EXISTS cars (vin TEXT PRIMARY KEY, sweep TEXT, plan TEXT)',
 ]
 
 def openStore(path):
@@ -89,3 +93,28 @@ def driveTrack(con, drive, sig=None, max_gap_ms=10000):
             v = vals[i][1]
         out.append([ts, la, lon[ts], v])
     return out
+
+SWEEP_SIG_RE = re.compile('^SWEEP_([0-9A-F]{3})_([0-9A-F]{4})$')
+
+def syncCar(con, vin, sweep, plan):
+    """Merge a phone's view of one car into the store and return the result.
+
+    Sweep hits are a union: what the phone sent, what was stored, and every SWEEP_<hdr>_<did> signal the logger
+    has already uploaded (so hits from before sync existed come back too). A poll plan from the phone replaces
+    the stored one; a phone without one gets the stored plan back.
+    """
+    with LOCK:
+        r = con.execute('SELECT sweep, plan FROM cars WHERE vin = ?', (vin,)).fetchone()
+        stored = set(json.loads(r[0])) if r is not None and r[0] else set()
+        logged = set()
+        for (sig,) in con.execute("SELECT sig FROM signals WHERE sig LIKE 'SWEEP!_%' ESCAPE '!'"):
+            m = SWEEP_SIG_RE.match(sig)
+            if m is not None:
+                logged.add(m.group(1) + ':22' + m.group(2))
+        merged = sorted(stored | logged | set(sweep))
+        if plan is None:
+            plan = json.loads(r[1]) if r is not None and r[1] else None
+        con.execute('INSERT OR REPLACE INTO cars VALUES (?, ?, ?)',
+                    (vin, json.dumps(merged), json.dumps(plan) if plan is not None else None))
+        con.commit()
+    return {'vin': vin, 'sweepHits': merged, 'pollPlan': plan}

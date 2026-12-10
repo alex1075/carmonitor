@@ -758,6 +758,22 @@ fun pollPlan(lib: SignalSet) {
         check(threw, "closed link refuses sends")
     }
 
+    fun carSync() {
+        val vin = "JMZKFGW2600608992"
+        val req = MiniJson.obj(CarSync.request(vin, listOf("7E0:22DAAA", "7E0:1902"), PollPlan(vin, mapOf("7E0:22DAAA" to 2))))
+        val car = req["car"] as Map<*, *>
+        eq(car["vin"], vin, "sync request VIN")
+        eq(car["sweepHits"], listOf("7E0:22DAAA"), "only Mode 22 sweep keys sent")
+        eq((car["pollPlan"] as Map<*, *>)["7E0:22DAAA"], "fast", "plan sent by tier name")
+        check("pollPlan" !in (MiniJson.obj(CarSync.request(vin, emptyList(), null))["car"] as Map<*, *>), "no plan key without a plan")
+        val r = CarSync.parse("""{"ok":true,"car":{"vin":"$vin","sweepHits":["7E0:22DAAA","7E0:22F40D","junk"],"pollPlan":{"7E0:22DAAA":"medium"}}}""", vin)
+        eq(r.sweep, listOf("7E0:22DAAA", "7E0:22F40D"), "sweep hits from HA")
+        eq(r.plan?.tiers, mapOf("7E0:22DAAA" to 1), "plan from HA")
+        eq(CarSync.parse("""{"ok":true,"car":{"vin":"$vin","sweepHits":[],"pollPlan":null}}""", vin).plan, null, "null plan")
+        val old = try { CarSync.parse("""{"ok":false,"error":"bad drive id"}""", vin); "" } catch (e: IllegalArgumentException) { e.message ?: "" }
+        check(old.contains("too old"), "old integration explained: $old")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         json(); guard(); parsing(); ble()
@@ -777,6 +793,7 @@ fun pollPlan(lib: SignalSet) {
         fastPolling(lib)
         sweepStore()
         pollPlan(lib)
+        carSync()
         units()
         gps()
         webhook()
