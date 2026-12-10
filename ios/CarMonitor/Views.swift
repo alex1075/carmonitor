@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import CoreLocation
 import CarMonitorKit
 
 struct RootView: View {
@@ -118,11 +119,13 @@ struct LiveView: View {
     @EnvironmentObject var s: Session
     @State private var filter = ""
     @State private var byCommand = false
+    @State private var note = ""
 
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 List {
+                    if !note.isEmpty { Section { Text(note).font(.footnote) } }
                     if s.live.isEmpty {
                         Section {
                             Text(s.running ? "Waiting for the first readings…" : "Start logging to see live data.")
@@ -133,8 +136,12 @@ struct LiveView: View {
                             Section(key) { ForEach(rows) { row($0, now: ctx.date) } }
                         }
                     } else {
-                        Section(s.tiers.isEmpty ? "\(rows.count) signals" : "\(rows.count) signals · \(s.tiers)") {
+                        Section {
                             ForEach(rows) { row($0, now: ctx.date) }
+                        } header: {
+                            Text(s.tiers.isEmpty ? "\(rows.count) signals" : "\(rows.count) signals · \(s.tiers)")
+                        } footer: {
+                            Text("Touch and hold a signal to poll its command fast, medium or slow.")
                         }
                     }
                 }
@@ -161,18 +168,35 @@ struct LiveView: View {
         Dictionary(grouping: rows, by: { $0.key.isEmpty ? "Other" : $0.key }).sorted { $0.key < $1.key }
     }
 
+    private func tierName(_ key: String) -> String {
+        let override = s.plan?.tiers[key]
+        let t = override ?? s.tierOf[key]
+        return (t.flatMap { PollPlan.names[$0] } ?? "") + (override != nil ? " (plan)" : "")
+    }
+
     private func row(_ v: Session.Live, now: Date) -> some View {
         let age = now.timeIntervalSince(v.at)
         return HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(v.name)
-                Text(v.id + (v.key.isEmpty ? "" : " · " + v.key)).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                Text(v.id + (v.key.isEmpty ? "" : " · " + v.key) + (tierName(v.key).isEmpty ? "" : " · " + tierName(v.key)))
+                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(v.text).font(.body.weight(.semibold)).monospacedDigit()
                 Text(age < 2 ? "now" : age < 90 ? "\(Int(age)) s ago" : "\(Int(age / 60)) min ago")
                     .font(.caption2).foregroundStyle(age > 30 ? .orange : .secondary)
+            }
+        }
+        .contextMenu {
+            if !v.key.isEmpty {
+                Section(v.key) {
+                    Button("Poll fast") { note = s.setTier(v.key, 2) }
+                    Button("Poll medium") { note = s.setTier(v.key, 1) }
+                    Button("Poll slow") { note = s.setTier(v.key, 0) }
+                    if s.plan?.tiers[v.key] != nil { Button("Default tier", role: .destructive) { note = s.setTier(v.key, nil) } }
+                }
             }
         }
     }
@@ -191,6 +215,9 @@ struct CarView: View {
     @State private var tank = ""
     @State private var auto = false
     @State private var importing = false
+    @State private var mode = "auto"
+    @State private var fast = 3
+    @State private var medium = 2
 
     var body: some View {
         NavigationStack {
@@ -262,6 +289,20 @@ struct CarView: View {
                     Toggle("Start when the car is on", isOn: $auto).onChange(of: auto) { _, v in s.settings.autoStart = v }
                 }
                 Section {
+                    Picker("Poll mode", selection: $mode) { Text("Auto").tag("auto"); Text("Slots").tag("slots") }
+                        .pickerStyle(.segmented).onChange(of: mode) { _, v in s.settings.pollMode = v }
+                    if mode == "slots" {
+                        Stepper("Fast slots per round: \(fast)", value: $fast, in: 1...4).onChange(of: fast) { _, v in
+                            if v + medium > 5 { medium = 5 - v }
+                            s.settings.fastSlots = v; s.settings.mediumSlots = medium
+                        }
+                        Stepper("Medium slots: \(medium)", value: $medium, in: 1...(5 - fast)).onChange(of: medium) { _, v in s.settings.mediumSlots = v }
+                        Text("Slow slots: \(6 - fast - medium) of 6. A multi-PID batch counts as one slot.").font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: { Text("Polling") } footer: {
+                    Text("Auto polls each tier on a timer (fast 0.5 s, medium 5 s, slow 60 s). Slots gives each tier a fixed share of every 6 requests. Applies from the next connect.")
+                }
+                Section {
                     Text(s.planNote)
                     if !s.tiers.isEmpty { Text("Polling now: " + s.tiers).font(.caption).foregroundStyle(.secondary) }
                     Button("Import poll plan…") { importing = true }
@@ -270,7 +311,7 @@ struct CarView: View {
                         Button("Remove this car's plan", role: .destructive) { s.removePlan(); message = "Poll plan removed" }
                     }
                 } header: { Text("Poll plan") } footer: {
-                    Text("A carmonitor-pollplan-1 JSON (as the Android app exports) moving commands between fast, medium and slow. It's kept per VIN and applies from the next connect.")
+                    Text("Moves commands between fast, medium and slow. Import a carmonitor-pollplan-1 JSON (as the Android app exports), or touch and hold a signal in Live data. Kept per VIN; applies from the next connect.")
                 }
                 Section {
                     Button("Rediscover supported signals") {
@@ -288,6 +329,7 @@ struct CarView: View {
             }
             .onAppear {
                 year = s.settings.year; auto = s.settings.autoStart
+                mode = s.settings.pollMode; fast = s.settings.fastSlots; medium = s.settings.mediumSlots
                 tank = s.settings.tankLitres > 0 ? String(format: "%.0f", s.settings.tankLitres) : ""
                 if query.isEmpty { query = s.suggestedQuery }
             }
@@ -340,7 +382,16 @@ struct HomeAssistantView: View {
                         Text("Every drive on the phone is in Home Assistant").foregroundStyle(.secondary)
                     }
                     Toggle("Upload past drives", isOn: $past).onChange(of: past) { _, v in s.settings.uploadPast = v }
-                    Toggle("Record GPS", isOn: $gps).onChange(of: gps) { _, v in s.settings.gps = v }
+                    Toggle("Record GPS", isOn: $gps).onChange(of: gps) { _, v in
+                        s.settings.gps = v
+                        if v { s.location.requestPermission() }
+                    }
+                    if gps {
+                        Text(s.gpsAuth).font(.caption).foregroundStyle(.secondary)
+                        if s.location.status != .authorizedAlways && s.location.status != .notDetermined {
+                            Button("Open Settings") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+                        }
+                    }
                 }
                 Section {
                     Picker("Speed & distance", selection: $mph) { Text("km/h").tag(false); Text("mph").tag(true) }

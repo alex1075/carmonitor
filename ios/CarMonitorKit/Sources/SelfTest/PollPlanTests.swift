@@ -38,3 +38,24 @@ func pollPlanTests() async throws {
     eq(Vin.parse(Data("SHORT".utf8)), nil, "not a VIN")
     eq(Catalog.makeFromVin(vin), "Mazda", "make from WMI")
 }
+
+func slotTests() async throws {
+    eq(Logger.pattern(.init(fast: 3, medium: 2)), [2, 1, 0, 2, 1, 2], "3/2/1 spread")
+    eq(Logger.pattern(.init(fast: 1, medium: 2)), [2, 1, 0, 1, 0, 0], "1/2/3 spread")
+    eq(Logger.pattern(.init(fast: 6, medium: 6)), [2, 1, 0, 2, 2, 2], "clamped: always one medium and one slow")
+
+    // In slots mode the scheduler ignores due times and cycles the tiers by the pattern.
+    let lib = try SignalSet.parse(name: "SAEJ1979", json: try repoFile("app/src/main/assets/obdb/SAEJ1979.json"))
+    let cmds = lib.commands.filter { ["010C", "0105"].contains($0.request) }
+    let fake = FakeEcu()
+    let elm = Elm327(transport: fake)
+    try await elm.initialise()
+    let logger = Logger(elm: elm, commands: cmds, csv: nil, slots: .init(fast: 3, medium: 2), onValue: { _, _, _ in })
+    await logger.use(supported: cmds.map { $0.key })
+    let before = fake.sent.count
+    for _ in 0..<6 { _ = try await logger.step(force: false) }
+    let sent = Array(fake.sent[before...])
+    eq(sent.count, 6, "every slot polls something, due or not")
+    check(sent.filter { $0.hasPrefix("010C") }.count >= 3, "fast PID gets the fast slots: \(sent)")
+    check(sent.contains { $0.hasPrefix("0105") }, "slow PID gets the lent slots: \(sent)")
+}

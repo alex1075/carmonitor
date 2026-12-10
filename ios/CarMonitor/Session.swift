@@ -25,6 +25,9 @@ final class Session: ObservableObject {
     @Published var trip = Trip()
     @Published var tiers = ""
     @Published var busy = ""
+    /// Tier each polled command key is on this drive (after the poll plan), for the Live tab.
+    @Published var tierOf: [String: Int] = [:]
+    @Published var gpsAuth = ""
 
     let settings = Settings()
     let ble = BleLink()
@@ -62,6 +65,9 @@ final class Session: ObservableObject {
                 if l.speed >= 0 { csv.row(ts: ts, key: "gps", signal: "GPS_SPEED_KMH", value: String(format: "%.1f", l.speed * 3.6), raw: "") }
             }
         }
+        location.onAuth = { [weak self] st in Task { @MainActor in self?.gpsAuth = Session.describe(st) } }
+        gpsAuth = Session.describe(location.status)
+        if settings.gps { location.requestPermission() }
         uplinkTask = Task { await uplinkLoop() }
         if settings.autoStart && settings.adapterId != nil { start() }
     }
@@ -70,6 +76,15 @@ final class Session: ObservableObject {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
         logLines.append(f.string(from: Date()) + " " + s)
         if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+    }
+
+    static func describe(_ st: CLAuthorizationStatus) -> String {
+        switch st {
+        case .authorizedAlways: return "Allowed always: the route records with the screen off"
+        case .authorizedWhenInUse: return "Allowed while using: the route stops when the screen locks. Choose Always in Settings."
+        case .denied, .restricted: return "Location is off for CarMonitor: turn it on in Settings to record routes"
+        default: return "Not asked yet"
+        }
     }
 
     // MARK: logging
@@ -131,7 +146,8 @@ final class Session: ObservableObject {
                 drive = d; csv = d
                 let keyOf = Dictionary(used.flatMap { c in c.signals.map { ($0.id, c.key) } }, uniquingKeysWith: { a, _ in a })
                 let plan = settings.vin.isEmpty ? [:] : (PollPlan.load(dir: Session.plansDir, vin: settings.vin)?.tiers ?? [:])
-                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }, plan: plan) { id, v, ts in
+                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }, plan: plan,
+                                    slots: settings.pollMode == "slots" ? .init(fast: settings.fastSlots, medium: settings.mediumSlots) : nil) { id, v, ts in
                     let text: String, num: Double?
                     switch v { case .num(let x): text = Logger.fmtNum(x); num = x; case .text(let s): text = s; num = nil }
                     let at = Date(timeIntervalSince1970: Double(ts) / 1000)
@@ -144,6 +160,8 @@ final class Session: ObservableObject {
                 await logger.use(supported: keys)
                 let t = await logger.tierCounts()
                 tiers = "\(t.fast) fast · \(t.medium) medium · \(t.slow) slow" + (plan.isEmpty ? "" : " (poll plan)")
+                    + (settings.pollMode == "slots" ? " · slots \(settings.fastSlots)/\(settings.mediumSlots)/\(6 - settings.fastSlots - settings.mediumSlots)" : "")
+                tierOf = Dictionary(used.map { ($0.key, Logger.tier($0, plan: plan)) }, uniquingKeysWith: { a, _ in a })
                 trip = Trip(started: Date())
                 if let up = uploader() { await up.setDefs(HaDefs.defs(for: used, plan: plan)); await up.setStatus("online") }
                 if settings.gps { location.start() }
@@ -166,17 +184,30 @@ final class Session: ObservableObject {
         }
     }
 
-    /// SAEJ1979 and the generic fixes (bundled), then the chosen vehicle's OBDb file (downloaded in Setup).
+    static func bundled(_ dir: String, _ name: String) -> Data? {
+        Bundle.main.url(forResource: name, withExtension: "json", subdirectory: dir).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// Same layers as the Android app (Prefs.library): SAE J1979 + generic fixes (bundled), the make's shared file,
+    /// the model's file (downloaded, or bundled for the CX-5), then the model's overlay (bundled), later winning.
+    /// The overlay is where the CX-5's diesel DIDs live, so poll plans for them only match with it loaded.
     func loadSignals() throws -> SignalSet {
         var sets: [SignalSet] = []
-        for (name, file) in [("SAEJ1979", "SAEJ1979"), ("fixes", "_fixes")] {
-            if let u = Bundle.main.url(forResource: file, withExtension: "json") { sets.append(try SignalSet.parse(name: name, json: try Data(contentsOf: u))) }
+        if let d = Session.bundled("obdb", "SAEJ1979") { sets.append(try SignalSet.parse(name: "SAEJ1979", json: d)) }
+        if let d = Session.bundled("overlay", "_fixes") { sets.append(try SignalSet.parse(name: "fixes", json: d)) }
+        let repo = settings.vehicleRepo
+        if !repo.isEmpty {
+            if let v = Catalog.parseRepoName(repo), !v.isMakeFallback {
+                let make = v.make.replacingOccurrences(of: " ", with: "-")
+                if let d = try? Data(contentsOf: Session.docs.appendingPathComponent("obdb/" + make + "-make.json")) {
+                    sets.append(try SignalSet.parse(name: make, json: d))
+                }
+            }
+            let file = Session.docs.appendingPathComponent("obdb/" + repo + "-" + settings.vehicleFile)
+            if let d = (try? Data(contentsOf: file)) ?? Session.bundled("obdb", repo) { sets.append(try SignalSet.parse(name: repo, json: d)) }
+            if let d = Session.bundled("overlay", repo) { sets.append(try SignalSet.parse(name: "overlay", json: d)) }
         }
-        if !settings.vehicleRepo.isEmpty {
-            let u = Session.docs.appendingPathComponent("obdb/" + settings.vehicleRepo + "-" + settings.vehicleFile)
-            if let data = try? Data(contentsOf: u) { sets.append(try SignalSet.parse(name: settings.vehicleRepo, json: data)) }
-        }
-        return SignalSet.merge(name: "vehicle", sets)
+        return SignalSet.merge(name: repo.isEmpty ? "generic" : repo, sets)
     }
 
     // MARK: Home Assistant
@@ -234,9 +265,13 @@ final class Session: ObservableObject {
     /// refresh is ~8 pages. A page with fewer than 100 entries is the last (counted before filtering, so archived
     /// and template repos can't end the walk early).
     func catalogue(refresh: Bool = false) async throws -> [VehicleRef] {
-        if !refresh, let data = try? Data(contentsOf: Session.catalogFile),
-           let names = try? JSONDecoder().decode([String].self, from: data), !names.isEmpty {
-            return names.compactMap(Catalog.parseRepoName)
+        if !refresh {
+            // The phone's own refresh if there is one, else the snapshot shipped with the app: no network needed.
+            for data in [try? Data(contentsOf: Session.catalogFile), Bundle.main.url(forResource: "obdb-catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }] {
+                if let data, let names = try? JSONDecoder().decode([String].self, from: data), !names.isEmpty {
+                    return names.compactMap(Catalog.parseRepoName)
+                }
+            }
         }
         var all: [VehicleRef] = []
         for page in 1...20 {
@@ -244,7 +279,9 @@ final class Session: ObservableObject {
             req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 403 || code == 429 { throw LookupError("GitHub rate limit hit: try again in an hour") }
+            if code == 403 || code == 429 {
+                throw LookupError("GitHub's limit for this network is used up (60 requests an hour, often shared on mobile data). The list built into the app still works: search without refreshing.")
+            }
             if code != 200 { throw LookupError("GitHub answered HTTP \(code)") }
             all += Catalog.parseReposPage(data)
             if Catalog.rawCount(data) < 100 { break }
@@ -346,6 +383,19 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Put one command on a tier in this car's poll plan (creating the plan), from the Live tab.
+    /// nil removes the override. Applies from the next connect, like an imported plan.
+    func setTier(_ key: String, _ tier: Int?) -> String {
+        guard !settings.vin.isEmpty else { return "No VIN yet: the plan is kept per car" }
+        var tiers = plan?.tiers ?? [:]
+        tiers[key] = tier
+        do {
+            try PollPlan(vin: settings.vin, tiers: tiers).save(dir: Session.plansDir)
+            objectWillChange.send()
+            return "\(key) → \(tier.flatMap { PollPlan.names[$0] } ?? "default"). Applies from the next connect."
+        } catch { return error.localizedDescription }
+    }
+
     func removePlan() {
         guard !settings.vin.isEmpty else { return }
         try? FileManager.default.removeItem(at: Session.plansDir.appendingPathComponent(PollPlan.fileName(vin: settings.vin)))
@@ -360,14 +410,36 @@ final class Session: ObservableObject {
 
     struct LookupError: LocalizedError { let message: String; init(_ m: String) { message = m }; var errorDescription: String? { message } }
 
+    private static func get(_ url: URL) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw LookupError(code == 403 || code == 429 ? "GitHub limit reached for this network" : "HTTP \(code) for \(url.lastPathComponent)") }
+        return data
+    }
+
+    /// Download the model's signalset (year file if there is one) and the make's shared file. The year listing uses
+    /// the rate-limited GitHub API, so when it fails we take default.json from raw.githubusercontent.com (not
+    /// limited); with no network at all, a bundled file (the CX-5) still works.
     func chooseVehicle(_ v: VehicleRef) async throws {
-        let (listing, _) = try await URLSession.shared.data(from: Catalog.dirURL(repo: v.repo))
-        let file = Catalog.chooseFile(Catalog.parseDirListing(listing), year: settings.year == 0 ? nil : settings.year)
-        let (data, _) = try await URLSession.shared.data(from: Catalog.rawURL(repo: v.repo, file: file))
-        _ = try SignalSet.parse(name: v.repo, json: data)   // refuse a broken file before saving it
+        let year = settings.year == 0 ? nil : settings.year
+        var file = "default.json"
+        if let listing = try? await Session.get(Catalog.dirURL(repo: v.repo)) { file = Catalog.chooseFile(Catalog.parseDirListing(listing), year: year) }
         let dir = Session.docs.appendingPathComponent("obdb")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try data.write(to: dir.appendingPathComponent(v.repo + "-" + file))
+        do {
+            let data = try await Session.get(Catalog.rawURL(repo: v.repo, file: file))
+            _ = try SignalSet.parse(name: v.repo, json: data)   // refuse a broken file before saving it
+            try data.write(to: dir.appendingPathComponent(v.repo + "-" + file))
+        } catch {
+            guard Session.bundled("obdb", v.repo) != nil else { throw error }
+            log("download failed (\(error.localizedDescription)): using the bundled \(v.repo) file")
+        }
+        if !v.isMakeFallback {
+            let make = v.make.replacingOccurrences(of: " ", with: "-")
+            if let d = try? await Session.get(Catalog.rawURL(repo: make, file: "default.json")), (try? SignalSet.parse(name: make, json: d)) != nil {
+                try? d.write(to: dir.appendingPathComponent(make + "-make.json"))
+            }
+        }
         settings.vehicleRepo = v.repo; settings.vehicleFile = file; settings.vehicleLabel = v.label
         log("vehicle: \(v.label) (\(file))")
         objectWillChange.send()

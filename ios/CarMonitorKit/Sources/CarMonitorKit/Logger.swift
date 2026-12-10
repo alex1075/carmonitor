@@ -12,6 +12,7 @@ public actor Logger {
         let tier: Int
         var due: Double = 0
         var batch: Bool { members.count > 1 }
+        var key: String { members.map { $0.key }.joined(separator: ",") }
         var interval: Double {
             tier == 2 ? Logger.intervals[2]! : max(Logger.intervals[tier]!, members.map { $0.freq }.max() ?? 0)
         }
@@ -26,6 +27,17 @@ public actor Logger {
     private var units: [Unit] = []
     /// Poll plan overrides by command key (PollPlan), applied in use(supported:).
     private let plan: [String: Int]
+    /// Slots mode (Android's "Slots"): every round of 6 requests has this many fast and medium slots, the rest
+    /// slow, instead of polling by due time. nil = auto.
+    public struct Slots: Sendable, Equatable {
+        public let fast: Int, medium: Int
+        public init(fast: Int, medium: Int) { self.fast = fast; self.medium = medium }
+        public var slow: Int { Logger.slotsPerRound - fast - medium }
+    }
+    public static let slotsPerRound = 6
+    private let slotPattern: [Int]
+    private var slot = 0
+    private var passDone: Set<String> = []
     public private(set) var polls = 0
     /// No good reply for this long: the car is off (the adapter may stay powered), so run() ends.
     public static let silenceLimit: TimeInterval = 60
@@ -33,12 +45,13 @@ public actor Logger {
     private var lastGood: TimeInterval = 0
 
     public init(elm: Elm327, commands: [Command], csv: CsvLog?, now: @escaping @Sendable () -> Date = { Date() },
-                log: @escaping @Sendable (String) -> Void = { _ in }, plan: [String: Int] = [:],
+                log: @escaping @Sendable (String) -> Void = { _ in }, plan: [String: Int] = [:], slots: Slots? = nil,
                 onValue: @escaping @Sendable (String, Decoded, Int64) -> Void) {
         // An OBDb entry the guard would refuse (other service, 29-bit header) is dropped here, so it can't abort polling.
         let allowed = commands.filter { RequestGuard.isAllowed($0.request) && RequestGuard.routeAllowed(hdr: $0.hdr, rax: $0.rax) }
         if allowed.count < commands.count { log("\(commands.count - allowed.count) commands skipped: not read-only requests this app sends") }
         self.elm = elm; self.commands = allowed; self.csv = csv; self.now = now; self.log = log; self.onValue = onValue; self.plan = plan
+        self.slotPattern = slots.map { Logger.pattern($0) } ?? []
     }
 
     /// The poll plan's tier for this command, else the built-in rule.
@@ -80,6 +93,31 @@ public actor Logger {
         }
     }
 
+    /// One round of slots, spread out: 3/2/1 gives fast, medium, slow, fast, medium, fast.
+    public static func pattern(_ s: Slots) -> [Int] {
+        let fast = min(max(s.fast, 1), slotsPerRound - 2)
+        let medium = min(max(s.medium, 1), slotsPerRound - 1 - fast)
+        var left = [0: slotsPerRound - fast - medium, 1: medium, 2: fast], out: [Int] = []
+        while out.count < slotsPerRound { for k in [2, 1, 0] where left[k]! > 0 { out.append(k); left[k]! -= 1 } }
+        return out
+    }
+
+    /// A tier with nothing in it lends its slot to the nearest one that has something.
+    private func slotTier(_ k: Int) -> Int { [k, 1, 2, 0].first { x in units.contains { $0.tier == x } } ?? k }
+
+    /// Each tier's units take turns: none repeats until all have had a slot.
+    private func nextSlot() -> Int? {
+        guard !units.isEmpty else { return nil }
+        let k = slotTier(slotPattern[slot])
+        slot = (slot + 1) % slotPattern.count
+        let list = units.indices.filter { units[$0].tier == k }
+        var pending = list.filter { !passDone.contains(units[$0].key) }
+        if pending.isEmpty { list.forEach { passDone.remove(units[$0].key) }; pending = list }
+        guard let i = pending.first else { return nil }
+        passDone.insert(units[i].key)
+        return i
+    }
+
     /// Commands per tier (fast, medium, slow) after the poll plan.
     public func tierCounts() -> (fast: Int, medium: Int, slow: Int) {
         let t = units.flatMap { u in u.members.map { _ in u.tier } }
@@ -103,8 +141,11 @@ public actor Logger {
     @discardableResult
     public func step(force: Bool) async throws -> Bool {
         let t = now().timeIntervalSince1970
-        guard let i = units.indices.filter({ force || units[$0].due <= t })
-            .max(by: { (units[$0].tier, -units[$0].due) < (units[$1].tier, -units[$1].due) }) else { return false }
+        let pick = slotPattern.isEmpty
+            ? units.indices.filter({ force || units[$0].due <= t })
+                .max(by: { (units[$0].tier, -units[$0].due) < (units[$1].tier, -units[$1].due) })
+            : nextSlot()
+        guard let i = pick else { return false }
         units[i].due = t + units[i].interval
         let u = units[i]
         polls += 1

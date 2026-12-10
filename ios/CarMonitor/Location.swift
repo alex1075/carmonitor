@@ -4,6 +4,8 @@ import CoreLocation
 final class Location: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     var onFix: ((CLLocation) -> Void)?
+    var onAuth: ((CLAuthorizationStatus) -> Void)?
+    var status: CLAuthorizationStatus { manager.authorizationStatus }
 
     override init() {
         super.init()
@@ -13,7 +15,16 @@ final class Location: NSObject, CLLocationManagerDelegate {
         manager.pausesLocationUpdatesAutomatically = false
     }
 
-    func requestPermission() { manager.requestAlwaysAuthorization() }
+    /// iOS asks for "While Using" first; "Always" (needed for the screen-off route) is offered afterwards.
+    func requestPermission() {
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse: manager.requestAlwaysAuthorization()
+        default: break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) { onAuth?(m.authorizationStatus) }
 
     func start() {
         manager.allowsBackgroundLocationUpdates = true
