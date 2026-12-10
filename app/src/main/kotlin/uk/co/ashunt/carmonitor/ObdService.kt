@@ -242,6 +242,8 @@ class ObdService : Service() {
                             profile = profile.copy(sweepHits = merged); prefs.profileFile.writeText(profile.toJson())
                         }
                     }
+                    // Share sweep hits and the poll plan with HA (for the iPhone app) without holding up logging.
+                    if (prefs.connMode == "integration") Thread { HaSync.run(prefs) }.start()
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.UK).format(Date())
                     val csvFile = File(prefs.logDir, "drive-$stamp.csv")
                     // Optional GPS for this session only

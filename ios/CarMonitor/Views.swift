@@ -316,9 +316,10 @@ struct CarView: View {
                 }
                 Section {
                     Text(s.sweepCount == 0 ? "No sweep hits for this car" : "\(s.sweepCount) sweep hits polled as raw candidates")
-                    Button("Import profile from Android…") { importKind = "profile"; importing = true }
-                } header: { Text("Sweep hits") } footer: {
-                    Text("The iPhone app can't sweep for unknown DIDs. Export the profile on the Android app (Car → Export profile) and import it here: its sweep hits (22DAAA…) get polled too, so poll plans that use them work.")
+                    Button("Sync with Home Assistant") { Task { message = await s.syncWithHa() } }
+                    Button("Import profile…") { importKind = "profile"; importing = true }
+                } header: { Text("Sweep hits & sync") } footer: {
+                    Text("The iPhone can't sweep for unknown DIDs itself. Sync shares sweep hits and the poll plan with Home Assistant (it also runs on each connect), so hits found by the Android app arrive here. Or import a profile or sweep file.")
                 }
                 Section {
                     Button("Rediscover supported signals") {

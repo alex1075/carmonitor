@@ -70,6 +70,7 @@ final class Session: ObservableObject {
         gpsAuth = Session.describe(location.status)
         if settings.gps { location.requestPermission() }
         uplinkTask = Task { await uplinkLoop() }
+        if !settings.vin.isEmpty { Task { _ = await self.syncWithHa(quiet: true) } }
         if settings.autoStart && settings.adapterId != nil { start() }
     }
 
@@ -118,6 +119,9 @@ final class Session: ObservableObject {
                 let elm = Elm327(transport: ble, log: { s in Task { @MainActor in self.log(s) } })
                 try await elm.initialise()
                 await readVin(elm)
+                // Share sweep hits / plan with HA in the background (no network on the road must not delay logging);
+                // what arrives applies from the next connect.
+                Task { _ = await self.syncWithHa(quiet: true) }
                 let cmds = try loadSignals().forYear(settings.year == 0 ? nil : settings.year)
                 let key = settings.vehicleKey
                 let logger0 = Logger(elm: elm, commands: cmds, csv: nil, onValue: { _, _, _ in })
@@ -421,6 +425,32 @@ final class Session: ObservableObject {
             return "\(all.keys.count) sweep hits for \(h.vin): polled as raw candidates from the next connect. Touch and hold one in Live data to poll it faster."
         } catch {
             return "Couldn't import: \(error.localizedDescription)"
+        }
+    }
+
+    /// Merge this car's sweep hits and poll plan with Home Assistant's (CarMonitor integration, same webhook).
+    /// The phone's plan, if it has one, replaces HA's; without one it takes HA's. Sweep hits only grow.
+    func syncWithHa(quiet: Bool = false) async -> String {
+        guard !settings.vin.isEmpty else { return "No VIN yet: Read VIN first" }
+        guard settings.webhookUrl.hasPrefix("http"), let url = URL(string: settings.webhookUrl) else { return "Set the Home Assistant webhook first" }
+        let vin = settings.vin
+        let local = SweepHits.load(dir: Session.sweepDir, vin: vin)?.keys ?? []
+        do {
+            let (code, data) = try await Uploader.httpPost(url, CarSync.request(vin: vin, sweep: local, plan: plan))
+            guard (200..<300).contains(code) || code == 400 else { throw LookupError("Home Assistant answered HTTP \(code)") }
+            let r = try CarSync.parse(data, vin: vin)
+            let all = try r.sweep.merged(into: Session.sweepDir)
+            let hadPlan = plan != nil
+            if !hadPlan, let p = r.plan { try p.save(dir: Session.plansDir) }
+            objectWillChange.send()
+            let msg = "Synced with Home Assistant: \(all.keys.count) sweep hits" +
+                (r.plan == nil ? ", no poll plan" : hadPlan ? ", poll plan sent" : ", poll plan received (\(r.plan!.tiers.count) overrides)")
+            log(msg)
+            return msg
+        } catch {
+            let msg = "Sync with Home Assistant failed: \(error.localizedDescription)"
+            if !quiet { log(msg) }
+            return msg
         }
     }
 

@@ -127,3 +127,33 @@ public struct SweepHits: Sendable, Equatable {
         }
     }
 }
+
+/// Car sync with the Home Assistant integration (same webhook as the drives): send what this phone knows about the
+/// car, get back HA's merge. Sweep hits are a union (including SWEEP_* signals HA already has from the Android
+/// app); a poll plan sent replaces HA's, and a phone without one receives HA's.
+public enum CarSync {
+    public static func request(vin: String, sweep: [String], plan: PollPlan?) -> Data {
+        var car: [String: Any] = ["vin": vin, "sweepHits": sweep]
+        if let p = plan { car["pollPlan"] = p.tiers.mapValues { PollPlan.names[$0]! } }
+        return (try? JSONSerialization.data(withJSONObject: ["car": car], options: [.sortedKeys])) ?? Data()
+    }
+
+    public struct Result: Sendable, Equatable { public let sweep: SweepHits; public let plan: PollPlan? }
+
+    public static func parse(_ data: Data, vin: String) throws -> Result {
+        guard let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw PollPlan.Invalid(message: "Home Assistant's answer isn't JSON")
+        }
+        guard m["ok"] as? Bool == true, let car = m["car"] as? [String: Any] else {
+            let why = m["error"] as? String ?? "no car in the answer"
+            throw PollPlan.Invalid(message: why == "bad drive id" ? "the integration on HA is too old for sync: update it" : why)
+        }
+        let keys = (car["sweepHits"] as? [String] ?? []).filter { $0.range(of: "^[0-9A-F]{3}:22[0-9A-F]{4}$", options: .regularExpression) != nil }
+        var plan: PollPlan? = nil
+        if let tiers = car["pollPlan"] as? [String: Any] {
+            let body: [String: Any] = ["format": PollPlan.format, "vin": vin, "tiers": tiers]
+            plan = try PollPlan.fromJson(try JSONSerialization.data(withJSONObject: body))
+        }
+        return Result(sweep: SweepHits(vin: vin, keys: keys), plan: plan)
+    }
+}

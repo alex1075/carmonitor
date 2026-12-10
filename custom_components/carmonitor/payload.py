@@ -65,3 +65,41 @@ def latestPerSignal(rows):
         if sig not in li or ts >= li[sig][0]:
             li[sig] = (ts, v)
     return li
+
+VIN_RE = re.compile('^[A-HJ-NPR-Z0-9]{11,17}$')
+SWEEP_RE = re.compile('^[0-9A-F]{3}:22[0-9A-F]{4}$')
+PLAN_KEY_RE = re.compile('^[0-9A-F]{3}:[0-9A-F]{2,}$')
+TIERS = ('fast', 'medium', 'slow')
+MAX_CAR_KEYS = 2000
+
+def parseCar(data):
+    """Validate a car sync body: what the phone knows about one car, to merge with what HA keeps.
+
+    {"car": {"vin": "JMZKFGW2600608992", "sweepHits": ["7E0:22DAAA", ...],
+             "pollPlan": {"7E0:22DAAA": "fast", ...}}}   pollPlan omitted or null = the phone has none
+    """
+    car = data.get('car') if isinstance(data, dict) else None
+    if isinstance(car, dict) == False:
+        raise ValueError('car must be an object')
+    vin = car.get('vin')
+    if isinstance(vin, str) == False or VIN_RE.match(vin.upper()) is None:
+        raise ValueError('bad VIN')
+    hits = car.get('sweepHits') or []
+    if isinstance(hits, list) == False or len(hits) > MAX_CAR_KEYS:
+        raise ValueError('sweepHits must be a list of at most ' + str(MAX_CAR_KEYS))
+    sweep = set()
+    for h in hits:
+        if isinstance(h, str) == False or SWEEP_RE.match(h.upper()) is None:
+            raise ValueError('bad sweep hit ' + str(h)[:20])
+        sweep.add(h.upper())
+    plan = car.get('pollPlan')
+    if plan is not None:
+        if isinstance(plan, dict) == False or len(plan) > MAX_CAR_KEYS:
+            raise ValueError('pollPlan must be an object of at most ' + str(MAX_CAR_KEYS))
+        clean = {}
+        for k, t in plan.items():
+            if PLAN_KEY_RE.match(str(k).upper()) is None or t not in TIERS:
+                raise ValueError('bad poll plan entry ' + str(k)[:20])
+            clean[str(k).upper()] = t
+        plan = clean
+    return {'vin': vin.upper(), 'sweep': sweep, 'plan': plan}

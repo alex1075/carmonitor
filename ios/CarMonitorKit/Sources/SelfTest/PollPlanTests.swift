@@ -85,3 +85,22 @@ func sweepTests() async throws {
     eq(both.keys, ["7E0:22DAAA", "7E0:22DAAB", "7E0:22F40D"], "per-VIN hits only grow")
     try? FileManager.default.removeItem(at: dir)
 }
+
+func carSyncTests() async throws {
+    let vin = "JMZKFGW2600608992"
+    let req = CarSync.request(vin: vin, sweep: ["7E0:22DAAA"], plan: PollPlan(vin: vin, tiers: ["7E0:22DAAA": 2]))
+    let body = try JSONSerialization.jsonObject(with: req) as? [String: Any]
+    let car = body?["car"] as? [String: Any]
+    eq(car?["vin"] as? String, vin, "sync request VIN")
+    eq((car?["pollPlan"] as? [String: String])?["7E0:22DAAA"], "fast", "plan sent by tier name")
+    check((try JSONSerialization.jsonObject(with: CarSync.request(vin: vin, sweep: [], plan: nil)) as? [String: [String: Any]])?["car"]?["pollPlan"] == nil,
+          "no plan key without a plan")
+
+    let ans = #"{"ok":true,"car":{"vin":"JMZKFGW2600608992","sweepHits":["7E0:22DAAA","7E0:22F40D","junk"],"pollPlan":{"7E0:22DAAA":"medium"}}}"#
+    let r = try CarSync.parse(Data(ans.utf8), vin: vin)
+    eq(r.sweep.keys, ["7E0:22DAAA", "7E0:22F40D"], "sweep hits from HA")
+    eq(r.plan?.tiers, ["7E0:22DAAA": 1], "plan from HA")
+    eq(try CarSync.parse(Data(#"{"ok":true,"car":{"vin":"X","sweepHits":[],"pollPlan":null}}"#.utf8), vin: vin).plan, nil, "null plan")
+    do { _ = try CarSync.parse(Data(#"{"ok":false,"error":"bad drive id"}"#.utf8), vin: vin); check(false, "old integration accepted") }
+    catch { check("\(error)".contains("too old"), "old integration explained: \(error)") }
+}

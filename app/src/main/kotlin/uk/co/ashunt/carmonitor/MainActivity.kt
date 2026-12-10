@@ -218,6 +218,10 @@ class MainActivity : ComponentActivity(), Actions {
     override fun setAutostart(on: Boolean) { prefs.btAutostart = on }
     override fun importProfile() = pickFile("*/*", 13)
     override fun exportProfile() = export(prefs.profileFile, "carmonitor-profile.json", "application/json")
+    override fun syncWithHa() {
+        toast("Syncing with Home Assistant…")
+        Thread { val msg = HaSync.run(prefs); runOnUiThread { toast(msg); refresh() } }.start()
+    }
     override fun editConnection() = connectionDialog()
     override fun setTopicBase(v: String) { v.trim().trim('/').takeIf { it.isNotBlank() }?.let { prefs.topicBase = it } }
     override fun setDeviceName(v: String) { v.trim().takeIf { it.isNotBlank() }?.let { prefs.haDeviceName = it } }
