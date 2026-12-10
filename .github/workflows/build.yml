@@ -91,8 +91,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-          # Optional: set to a public PNG URL once the repo has an app icon.
-          ICON_URL: ""
+          # Required: SideStore refuses a source whose app has no iconURL.
+          ICON_URL: https://raw.githubusercontent.com/${{ github.repository }}/main/docs/icon.png
         run: |
           python3 - <<'EOF'
           import datetime, json, os
@@ -104,6 +104,7 @@ jobs:
               "developerName": "Alex Hunt",
               "subtitle": "BLE ELM327 car monitor",
               "localizedDescription": "Log OBD-II data from a Bluetooth LE ELM327 adapter and send drives to Home Assistant.",
+              "iconURL": os.environ["ICON_URL"],
               "tintColor": "3B82F6",
               "versions": [{
                   "version": tag.lstrip("v"),
@@ -113,8 +114,6 @@ jobs:
                   "minOSVersion": "17.0",
               }],
           }
-          if os.environ.get("ICON_URL"):
-              app["iconURL"] = os.environ["ICON_URL"]
           source = {
               "name": "CarMonitor",
               "identifier": "uk.co.ashunt.carmonitor.source",
