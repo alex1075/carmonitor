@@ -57,6 +57,7 @@ func slotTests() async throws {
     for _ in 0..<6 { _ = try await logger.step(force: false) }
     let sent = fake.sent[before...].filter { !$0.hasPrefix("AT") }
     eq(sent.count, 6, "every slot polls something, due or not")
-    check(sent.filter { $0.hasPrefix("010C") }.count >= 3, "fast PID gets the fast slots: \(sent)")
-    check(sent.filter { $0.hasPrefix("22042B") }.count >= 2, "slow DID gets its slot plus the empty medium tier's: \(sent)")
+    // Medium is empty, so its two slots go to fast (as on Android): 5 fast, 1 slow per round.
+    eq(sent.filter { $0.hasPrefix("010C") }.count, 5, "fast PID gets its slots plus the empty medium tier's: \(sent)")
+    eq(sent.filter { $0.hasPrefix("22042B") }.count, 1, "slow DID gets one slot per round")
 }
