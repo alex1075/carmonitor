@@ -425,7 +425,8 @@ struct LogView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
             }
             .navigationTitle("Log")
-            .toolbar { ShareLink(item: s.logLines.joined(separator: "\n")) }
+            .defaultScrollAnchor(.bottom)
+            .toolbar { ShareLink(item: Session.logFile) }
         }
     }
 }

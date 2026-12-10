@@ -66,6 +66,12 @@ final class Session: ObservableObject {
                 if l.speed >= 0 { csv.row(ts: ts, key: "gps", signal: "GPS_SPEED_KMH", value: String(format: "%.1f", l.speed * 3.6), raw: "") }
             }
         }
+        loadLog()
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        log("CarMonitor \(v) started · adapter \(settings.adapterName.isEmpty ? "none" : settings.adapterName) · " +
+            "\(settings.vehicleLabel.isEmpty ? "generic OBD-II" : settings.vehicleLabel)" +
+            (settings.vin.isEmpty ? "" : " · VIN \(settings.vin)") + " · HA \(settings.webhookUrl.hasPrefix("http") ? "webhook set" : "not set")" +
+            " · autostart \(settings.autoStart ? "on" : "off")")
         location.onAuth = { [weak self] st in Task { @MainActor in self?.gpsAuth = Session.describe(st) } }
         gpsAuth = Session.describe(location.status)
         if settings.gps { location.requestPermission() }
@@ -74,10 +80,30 @@ final class Session: ObservableObject {
         if settings.autoStart && settings.adapterId != nil { start() }
     }
 
+    /// The app log, kept on the phone (Documents/app.log, last 2000 lines) so it survives restarts and
+    /// background launches, and shown in the Log tab (last 500).
+    static var logFile: URL { docs.appendingPathComponent("app.log") }
+    private static let logFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "dd MMM HH:mm:ss"; return f }()
+
     func log(_ s: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        logLines.append(f.string(from: Date()) + " " + s)
-        if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+        let line = Session.logFmt.string(from: Date()) + " " + s
+        logLines.append(line)
+        if logLines.count > 500 { logLines.removeFirst(logLines.count - 500) }
+        if let h = try? FileHandle(forWritingTo: Session.logFile) {
+            h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); try? h.close()
+        } else {
+            try? Data((line + "\n").utf8).write(to: Session.logFile)
+        }
+    }
+
+    private func loadLog() {
+        guard let text = try? String(contentsOf: Session.logFile, encoding: .utf8) else { return }
+        var lines = text.split(separator: "\n").map(String.init)
+        if lines.count > 2000 {   // trim the file now and then
+            lines = Array(lines.suffix(2000))
+            try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: Session.logFile)
+        }
+        logLines = Array(lines.suffix(500))
     }
 
     static func describe(_ st: CLAuthorizationStatus) -> String {
@@ -449,7 +475,7 @@ final class Session: ObservableObject {
             return msg
         } catch {
             let msg = "Sync with Home Assistant failed: \(error.localizedDescription)"
-            if !quiet { log(msg) }
+            log(msg)
             return msg
         }
     }
