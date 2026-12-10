@@ -6,7 +6,14 @@ import CarMonitorKit
 /// the CarMonitor integration, and go back to waiting when the car switches off. Same shape as the Android service.
 @MainActor
 final class Session: ObservableObject {
-    struct Live: Identifiable { let id: String; let name: String; let value: String }
+    struct Live: Identifiable {
+        let id: String, name: String, value: String, unit: String, key: String
+        let number: Double?
+        let at: Date
+        var text: String { unit.isEmpty ? value : value + " " + unit }
+    }
+    /// The drive in progress, for the dashboard. Distance is integrated from the car's speed.
+    struct Trip { var started: Date?; var km = 0.0; var lastSpeed: (Double, Date)? }
 
     @Published var state = "Stopped"
     @Published var running = false
@@ -15,6 +22,9 @@ final class Session: ObservableObject {
     @Published var live: [String: Live] = [:]
     @Published var logLines: [String] = []
     @Published var found: [BleLink.Found] = []
+    @Published var trip = Trip()
+    @Published var tiers = ""
+    @Published var busy = ""
 
     let settings = Settings()
     let ble = BleLink()
@@ -26,6 +36,8 @@ final class Session: ObservableObject {
     private var csv: CsvLog?
 
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    static var plansDir: URL { docs.appendingPathComponent("pollplans") }
+    static var catalogFile: URL { docs.appendingPathComponent("obdb/catalog.json") }
     static var drivesDir: URL {
         let d = docs.appendingPathComponent("drives")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -89,6 +101,7 @@ final class Session: ObservableObject {
                 state = "Talking to the adapter…"
                 let elm = Elm327(transport: ble, log: { s in Task { @MainActor in self.log(s) } })
                 try await elm.initialise()
+                await readVin(elm)
                 let cmds = try loadSignals().forYear(settings.year == 0 ? nil : settings.year)
                 let key = settings.vehicleKey
                 let logger0 = Logger(elm: elm, commands: cmds, csv: nil, onValue: { _, _, _ in })
@@ -116,16 +129,23 @@ final class Session: ObservableObject {
                 let names = Dictionary(used.flatMap { c in c.signals.map { ($0.id, ($0.name, HaDefs.haUnit($0.fmt.unit) ?? "")) } }, uniquingKeysWith: { a, _ in a })
                 let d = try CsvLog(dir: Session.drivesDir)
                 drive = d; csv = d
-                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }) { id, v, _ in
-                    let text: String
-                    switch v { case .num(let x): text = Logger.fmtNum(x); case .text(let s): text = s }
+                let keyOf = Dictionary(used.flatMap { c in c.signals.map { ($0.id, c.key) } }, uniquingKeysWith: { a, _ in a })
+                let plan = settings.vin.isEmpty ? [:] : (PollPlan.load(dir: Session.plansDir, vin: settings.vin)?.tiers ?? [:])
+                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }, plan: plan) { id, v, ts in
+                    let text: String, num: Double?
+                    switch v { case .num(let x): text = Logger.fmtNum(x); num = x; case .text(let s): text = s; num = nil }
+                    let at = Date(timeIntervalSince1970: Double(ts) / 1000)
                     Task { @MainActor in
                         let n = names[id] ?? (id, "")
-                        self.live[id] = Live(id: id, name: n.0, value: text + (n.1.isEmpty ? "" : " " + n.1))
+                        self.live[id] = Live(id: id, name: n.0, value: text, unit: n.1, key: keyOf[id] ?? "", number: num, at: at)
+                        if Session.speedIds.contains(id), let kmh = num { self.addSpeed(kmh, at) }
                     }
                 }
                 await logger.use(supported: keys)
-                if let up = uploader() { await up.setDefs(HaDefs.defs(for: used)); await up.setStatus("online") }
+                let t = await logger.tierCounts()
+                tiers = "\(t.fast) fast · \(t.medium) medium · \(t.slow) slow" + (plan.isEmpty ? "" : " (poll plan)")
+                trip = Trip(started: Date())
+                if let up = uploader() { await up.setDefs(HaDefs.defs(for: used, plan: plan)); await up.setStatus("online") }
                 if settings.gps { location.start() }
                 state = "Logging"
                 log("logging \(used.count) commands to \(d.url.lastPathComponent)")
@@ -210,16 +230,135 @@ final class Session: ObservableObject {
 
     // MARK: vehicle
 
-    func searchVehicles(_ q: String) async throws -> [VehicleRef] {
-        var all: [VehicleRef] = []
-        for page in 1...5 {
-            let (data, _) = try await URLSession.shared.data(from: Catalog.reposPageURL(page))
-            let refs = Catalog.parseReposPage(data)
-            all += refs
-            if refs.count < 90 { break }
+    /// The whole OBDb catalogue, cached on the phone: GitHub allows 60 unauthenticated requests an hour and a
+    /// refresh is ~8 pages. A page with fewer than 100 entries is the last (counted before filtering, so archived
+    /// and template repos can't end the walk early).
+    func catalogue(refresh: Bool = false) async throws -> [VehicleRef] {
+        if !refresh, let data = try? Data(contentsOf: Session.catalogFile),
+           let names = try? JSONDecoder().decode([String].self, from: data), !names.isEmpty {
+            return names.compactMap(Catalog.parseRepoName)
         }
-        return Catalog.search(all, query: q)
+        var all: [VehicleRef] = []
+        for page in 1...20 {
+            var req = URLRequest(url: Catalog.reposPageURL(page))
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 403 || code == 429 { throw LookupError("GitHub rate limit hit: try again in an hour") }
+            if code != 200 { throw LookupError("GitHub answered HTTP \(code)") }
+            all += Catalog.parseReposPage(data)
+            if Catalog.rawCount(data) < 100 { break }
+        }
+        if all.isEmpty { throw LookupError("the OBDb catalogue came back empty") }
+        try FileManager.default.createDirectory(at: Session.catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(all.map { $0.repo }).write(to: Session.catalogFile)
+        log("OBDb catalogue: \(all.count) vehicles")
+        return all
     }
+
+    func searchVehicles(_ q: String, refresh: Bool = false) async throws -> [VehicleRef] {
+        let all = try await catalogue(refresh: refresh)
+        let found = Catalog.search(all, query: q)
+        // Nothing for "Mazda CX-5 2.2"? Fall back to the make's own repo so the user still gets its signals.
+        if found.isEmpty, let make = q.split(separator: " ").first.map(String.init) {
+            return Catalog.search(all, query: make)
+        }
+        return found
+    }
+
+    /// What the search box starts with: the make from the VIN, else the chosen vehicle's make.
+    var suggestedQuery: String {
+        Catalog.makeFromVin(settings.vin) ?? Catalog.parseRepoName(settings.vehicleRepo)?.make ?? ""
+    }
+
+    func genericVehicle() {
+        settings.vehicleRepo = ""; settings.vehicleFile = ""; settings.vehicleLabel = ""
+        log("vehicle: generic OBD-II")
+        objectWillChange.send()
+    }
+
+    /// Connect, read the VIN and disconnect, without logging: for finding the car in Setup.
+    func identify() async -> String {
+        guard !running else { return settings.vin.isEmpty ? "Stop logging first" : "VIN \(settings.vin)" }
+        guard let id = settings.adapterId else { return "Pick your adapter first" }
+        busy = "Reading the VIN…"
+        defer { busy = ""; ble.disconnect() }
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { g in
+                g.addTask { try await self.ble.connect(id) }
+                g.addTask { try await Task.sleep(for: .seconds(20)); throw LookupError("adapter not found: is the car on?") }
+                try await g.next(); g.cancelAll()
+            }
+            let elm = Elm327(transport: ble, log: { s in Task { @MainActor in self.log(s) } })
+            try await elm.initialise()
+            await readVin(elm)
+        } catch { return error.localizedDescription }
+        if settings.vin.isEmpty { return "The car didn't report a VIN (ignition on?)" }
+        let make = Catalog.makeFromVin(settings.vin)
+        return "VIN \(settings.vin)" + (make.map { " · \($0)" } ?? "") + (settings.year > 0 ? " · \(settings.year)" : "")
+    }
+
+    private func readVin(_ elm: Elm327) async {
+        guard case let .positive(data, _, _) = try? await elm.request("0902"), let vin = Vin.parse(data) else { return }
+        if vin != settings.vin { log("VIN \(vin)") }
+        settings.vin = vin
+        if settings.year == 0, let y = Catalog.yearFromVin(vin) { settings.year = y; log("model year \(y) from the VIN") }
+        objectWillChange.send()
+    }
+
+    // MARK: dashboard
+
+    static let speedIds: Set<String> = ["VSS", "CX5_VSS"]
+    /// First present number among ids (OBDb names differ per car: VSS vs CX5_VSS).
+    func number(_ ids: String...) -> Double? { ids.lazy.compactMap { self.live[$0]?.number }.first }
+
+    private func addSpeed(_ kmh: Double, _ at: Date) {
+        if let (v, t) = trip.lastSpeed {
+            let dt = at.timeIntervalSince(t)
+            if dt > 0 && dt < 30 { trip.km += (v + kmh) / 2 * dt / 3600 }   // a long gap is a dropout: don't guess
+        }
+        trip.lastSpeed = (kmh, at)
+    }
+
+    // MARK: poll plan
+
+    var plan: PollPlan? { settings.vin.isEmpty ? nil : PollPlan.load(dir: Session.plansDir, vin: settings.vin) }
+
+    var planNote: String {
+        if settings.vin.isEmpty { return "No VIN yet: connect to the car (or Read VIN) first" }
+        guard let p = plan else { return "No poll plan for \(settings.vin)" }
+        return "\(p.tiers.count) overrides for \(p.vin)"
+    }
+
+    func importPlan(_ url: URL) -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let p = try PollPlan.fromJson(try Data(contentsOf: url))
+            try p.save(dir: Session.plansDir)
+            log("poll plan imported for \(p.vin): \(p.tiers.count) overrides")
+            objectWillChange.send()
+            let other = !settings.vin.isEmpty && p.vin != settings.vin
+            return "Poll plan saved for \(p.vin): \(p.tiers.count) overrides" +
+                (other ? " (not the current car: used when that VIN connects)" : running ? ". Applies from the next connect." : ".")
+        } catch {
+            return "Couldn't import: \(error.localizedDescription)"
+        }
+    }
+
+    func removePlan() {
+        guard !settings.vin.isEmpty else { return }
+        try? FileManager.default.removeItem(at: Session.plansDir.appendingPathComponent(PollPlan.fileName(vin: settings.vin)))
+        objectWillChange.send()
+    }
+
+    /// The current car's plan file, to share; nil without one.
+    var planFile: URL? {
+        guard plan != nil else { return nil }
+        return Session.plansDir.appendingPathComponent(PollPlan.fileName(vin: settings.vin))
+    }
+
+    struct LookupError: LocalizedError { let message: String; init(_ m: String) { message = m }; var errorDescription: String? { message } }
 
     func chooseVehicle(_ v: VehicleRef) async throws {
         let (listing, _) = try await URLSession.shared.data(from: Catalog.dirURL(repo: v.repo))
@@ -231,5 +370,6 @@ final class Session: ObservableObject {
         try data.write(to: dir.appendingPathComponent(v.repo + "-" + file))
         settings.vehicleRepo = v.repo; settings.vehicleFile = file; settings.vehicleLabel = v.label
         log("vehicle: \(v.label) (\(file))")
+        objectWillChange.send()
     }
 }

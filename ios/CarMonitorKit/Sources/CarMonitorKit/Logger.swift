@@ -24,6 +24,8 @@ public actor Logger {
     private let onValue: @Sendable (String, Decoded, Int64) -> Void
     private let log: @Sendable (String) -> Void
     private var units: [Unit] = []
+    /// Poll plan overrides by command key (PollPlan), applied in use(supported:).
+    private let plan: [String: Int]
     public private(set) var polls = 0
     /// No good reply for this long: the car is off (the adapter may stay powered), so run() ends.
     public static let silenceLimit: TimeInterval = 60
@@ -31,15 +33,17 @@ public actor Logger {
     private var lastGood: TimeInterval = 0
 
     public init(elm: Elm327, commands: [Command], csv: CsvLog?, now: @escaping @Sendable () -> Date = { Date() },
-                log: @escaping @Sendable (String) -> Void = { _ in },
+                log: @escaping @Sendable (String) -> Void = { _ in }, plan: [String: Int] = [:],
                 onValue: @escaping @Sendable (String, Decoded, Int64) -> Void) {
         // An OBDb entry the guard would refuse (other service, 29-bit header) is dropped here, so it can't abort polling.
         let allowed = commands.filter { RequestGuard.isAllowed($0.request) && RequestGuard.routeAllowed(hdr: $0.hdr, rax: $0.rax) }
         if allowed.count < commands.count { log("\(commands.count - allowed.count) commands skipped: not read-only requests this app sends") }
-        self.elm = elm; self.commands = allowed; self.csv = csv; self.now = now; self.log = log; self.onValue = onValue
+        self.elm = elm; self.commands = allowed; self.csv = csv; self.now = now; self.log = log; self.onValue = onValue; self.plan = plan
     }
 
-    static func tier(_ c: Command) -> Int {
+    /// The poll plan's tier for this command, else the built-in rule.
+    public static func tier(_ c: Command, plan: [String: Int] = [:]) -> Int {
+        if let t = plan[c.key] { return t }
         if c.signals.contains(where: { fastIds.contains($0.id) }) { return 2 }
         if c.signals.contains(where: { $0.suggestedMetric != nil }) { return 1 }
         return 0
@@ -62,7 +66,7 @@ public actor Logger {
         var batchable: [String: [Command]] = [:]
         var out: [Unit] = []
         for c in live {
-            let t = Logger.tier(c)
+            let t = Logger.tier(c, plan: plan)
             if t == 2 && c.validated && MultiPid.batchable(c) { batchable[c.hdr, default: []].append(c) } else { out.append(Unit(members: [c], tier: t)) }
         }
         for (_, list) in batchable.sorted(by: { $0.key < $1.key }) {
@@ -70,6 +74,16 @@ public actor Logger {
             while i < list.count { out.append(Unit(members: Array(list[i..<min(i + MultiPid.max, list.count)]), tier: 2)); i += MultiPid.max }
         }
         units = out
+        if !plan.isEmpty {
+            let applied = live.filter { plan[$0.key] != nil }.count
+            log("poll plan: \(applied) of \(plan.count) overrides match polled commands")
+        }
+    }
+
+    /// Commands per tier (fast, medium, slow) after the poll plan.
+    public func tierCounts() -> (fast: Int, medium: Int, slow: Int) {
+        let t = units.flatMap { u in u.members.map { _ in u.tier } }
+        return (t.filter { $0 == 2 }.count, t.filter { $0 == 1 }.count, t.filter { $0 == 0 }.count)
     }
 
     /// Poll until stop() says so.
