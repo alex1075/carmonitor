@@ -7,7 +7,14 @@
   else any notify + write pair), subscribes, and retries Android's flaky first connects. The ELM327 driver and everything
   above it are unchanged; classic SPP dongles work as before. The logger picks the link from how the dongle was chosen
   (or from the device, for an LE-only paired one).
+- **Upload interval** for the CarMonitor integration (1, 2, 3 or 5 s, default 3 s) in Android's connection settings,
+  for fresher values in HA. Every row still arrives; shorter intervals only mean more requests. (#35)
+- Map card options `tile_url`, `tile_url_dark` and `tile_attribution` for your own basemap provider. (#37)
 ### Fixed
+- Map card showed "API KEY REQUIRED" tiles: CARTO now wants a key. It uses OpenStreetMap tiles, sending the referrer
+  OSM requires that HA strips. (#37)
+- Android: a local `http://192.168.x.x:8123` Home Assistant or webhook URL always failed as unreachable, because Android
+  blocks cleartext HTTP by default. Cleartext is now allowed; the warning for `http://` to non-local hosts stays. (#36)
 - Crash on a fresh install: **Import profile** or **Import overlay JSON** before the first Start/Discover killed the
   app with "Bad notification for startForeground", because the reload path posted the foreground notification before
   its channel existed. A reload now does nothing when the logger isn't running, and every foreground start creates the

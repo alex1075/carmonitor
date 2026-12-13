@@ -46,6 +46,8 @@ class Prefs(private val ctx: Context) {
     var webhookUrl: String
         get() = secret("hook_enc")
         set(v) = put("hook_enc", SecretStore.encrypt(v))
+    /** Seconds between webhook batches: shorter means fresher HA entities, more POSTs. */
+    var uploadSec: Int get() = sp.getInt("hook_sec", 3); set(v) = sp.edit().putInt("hook_sec", v).apply()
     var uploadPast: Boolean get() = sp.getBoolean("hook_past", false); set(v) = sp.edit().putBoolean("hook_past", v).apply()
 
     private fun secret(key: String, legacyPlainKey: String? = null): String {

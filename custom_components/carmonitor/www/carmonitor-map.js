@@ -82,6 +82,7 @@ class CarMonitorMap extends HTMLElement {
       [0, 0.25, 0.5, 0.75, 1].map(colourAt).join(',') + ')}' +
       '.legend{display:flex;gap:6px;align-items:center}.stats{margin-left:auto}' +
       '.msg{padding:16px;color:var(--secondary-text-color)}' +
+      '.cm-dark{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.9)}' +
       '</style>' +
       '<ha-card><div class="head"></div>' +
       '<div class="row"><label>Drive</label><select id="drive"></select></div>' +
@@ -108,10 +109,16 @@ class CarMonitorMap extends HTMLElement {
       const L = await loadLeaflet();
       if (this._map === undefined) {
         this._map = L.map(map, {preferCanvas: true, zoomControl: true});
-        // CARTO basemaps, as HA's own map card uses; OSM's tile servers refuse requests without a referrer, which HA strips.
-        const style = this._hass.themes && this._hass.themes.darkMode === true ? 'dark_all' : 'rastertiles/voyager';
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/' + style + '/{z}/{x}/{y}{r}.png',
-          {maxZoom: 20, subdomains: 'abcd', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors © <a href="https://carto.com/attributions">CARTO</a>'}).addTo(this._map);
+        // OSM tiles by default (CARTO now wants an API key); OSM refuses requests without a referrer and HA's page
+        // strips it, so the layer sends one itself. tile_url / tile_url_dark / tile_attribution plug in any provider.
+        const c = this._config;
+        const dark = this._hass.themes && this._hass.themes.darkMode === true;
+        const custom = (dark === true && c.tile_url_dark) || c.tile_url;
+        L.tileLayer(custom || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19, subdomains: 'abc', referrerPolicy: 'strict-origin-when-cross-origin',
+          attribution: c.tile_attribution || '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          className: dark === true && !custom ? 'cm-dark' : '',
+        }).addTo(this._map);
         this._map.setView([this._hass.config.latitude, this._hass.config.longitude], 12);
         new ResizeObserver(() => this._map.invalidateSize()).observe(map);
         this._layer = L.layerGroup().addTo(this._map);

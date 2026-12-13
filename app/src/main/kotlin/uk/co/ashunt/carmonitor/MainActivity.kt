@@ -623,6 +623,13 @@ class MainActivity : ComponentActivity(), Actions {
         hookBox.addView(lbl("Webhook URL")); hookBox.addView(hook); hookBox.addView(showToggle(hook))
         hookBox.addView(lbl("Paste the URL HA showed when you added the CarMonitor integration. Keep it private: it is the only credential."))
         hookBox.addView(past)
+        val secs = listOf(1, 2, 3, 5)
+        val every = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            secs.forEach { n -> addView(RadioButton(this@MainActivity).apply { text = "$n s"; id = View.generateViewId(); tag = n }) }
+            check(getChildAt(secs.indexOf(prefs.uploadSec).takeIf { it >= 0 } ?: secs.indexOf(3)).id)
+        }
+        hookBox.addView(lbl("Upload interval (shorter: fresher values in HA, more requests)")); hookBox.addView(every)
 
         box.addView(mqttBox); box.addView(haBox); box.addView(hookBox)
         fun modeOf(id: Int) = when (id) { modeHa.id -> "ha"; modeHook.id -> "integration"; else -> "mqtt" }
@@ -639,6 +646,7 @@ class MainActivity : ComponentActivity(), Actions {
             prefs.connMode = modeOf(group.checkedRadioButtonId)
             if (hook.text.isNotEmpty()) prefs.webhookUrl = hook.text.toString().trim()
             prefs.uploadPast = past.isChecked
+            prefs.uploadSec = every.findViewById<RadioButton>(every.checkedRadioButtonId).tag as Int
             prefs.brokerHost = host.text.toString().trim()
             prefs.brokerPort = port.text.toString().toIntOrNull() ?: 1883
             prefs.brokerUser = user.text.toString().trim()
