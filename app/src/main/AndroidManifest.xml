@@ -27,7 +27,7 @@
     <application
         android:name=".CarMonitorApp"
         android:label="CarMonitor"
-        android:icon="@drawable/ic_car"
+        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.CarMonitor">

@@ -1,5 +1,6 @@
 package uk.co.ashunt.carmonitor.ui
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -103,6 +104,8 @@ class UiModel {
     var fastSlots by mutableIntStateOf(3)
     var mediumSlots by mutableIntStateOf(2)
     var planNote by mutableStateOf("")
+    var planTiers by mutableStateOf<Map<String, Int>>(emptyMap())
+    var live by mutableStateOf<List<uk.co.ashunt.carmonitor.core.LiveRow>>(emptyList())
     var gpsRecord by mutableStateOf(false)
     var gpsToHa by mutableStateOf(false)
     var gpsNote by mutableStateOf("")
@@ -126,6 +129,7 @@ interface Actions {
     fun setStartOnBoot(on: Boolean); fun setCandidates(on: Boolean); fun setLogSweep(on: Boolean)
     fun setModelYear(v: String); fun setSweepRanges(v: String)
     fun setPollMode(v: String); fun setSlots(fast: Int, medium: Int); fun importPollPlan(); fun exportPollPlan()
+    fun setTier(key: String, tier: Int?); fun removePollPlan()
     fun exportDrive(); fun exportLog(); fun importOverlay()
     fun setGpsRecord(on: Boolean); fun setGpsToHa(on: Boolean); fun exportTrack()
 }
@@ -167,6 +171,7 @@ private val IcDrive = strokeIcon("drive", "M12 14l4-4M4 18a9 9 0 1 1 16 0")
 private val IcCar = strokeIcon("car", "M5 16V11l2-5h10l2 5v5M3 16h18v3H3zM7 19v2M17 19v2")
 private val IcHa = strokeIcon("ha", "M4 12h3l2-6 4 12 2-6h5")
 private val IcLog = strokeIcon("log", "M4 6h16M4 12h16M4 18h10")
+private val IcLive = strokeIcon("live", "M3 12h4l3-8 4 16 3-8h4")
 private val IcStop = strokeIcon("stop", "M7 7h10v10H7z")
 private val IcPlay = strokeIcon("play", "M8 5l11 7-11 7z")
 
@@ -178,7 +183,7 @@ fun CarMonitorApp(m: UiModel, a: Actions) {
     Scaffold(
         bottomBar = {
             NavigationBar {
-                listOf(Triple("Drive", IcDrive, 0), Triple("Car", IcCar, 1), Triple("Home Assistant", IcHa, 2)).forEach { (label, icon, i) ->
+                listOf(Triple("Drive", IcDrive, 0), Triple("Live data", IcLive, 3), Triple("Car", IcCar, 1), Triple("Home Assistant", IcHa, 2)).forEach { (label, icon, i) ->
                     NavigationBarItem(selected = tab == i, onClick = { tab = i },
                         icon = { Icon(icon, contentDescription = null) }, label = { Text(label) })
                 }
@@ -196,6 +201,7 @@ fun CarMonitorApp(m: UiModel, a: Actions) {
             when (tab) {
                 0 -> DriveScreen(m) { showLog = true }
                 1 -> CarScreen(m, a)
+                3 -> LiveScreen(m, a)
                 else -> SettingsScreen(m, a)
             }
         }
@@ -509,6 +515,8 @@ fun SettingsScreen(m: UiModel, a: Actions) {
                 OutlinedButton(onClick = a::importPollPlan, Modifier.weight(1f)) { Text("Import plan") }
                 OutlinedButton(onClick = a::exportPollPlan, Modifier.weight(1f)) { Text("Export plan") }
             }
+            if (m.planTiers.isNotEmpty()) TextButton(onClick = a::removePollPlan) { Text("Remove this car's plan") }
+            Muted("Or touch and hold a signal in Live data to poll its command fast, medium or slow.")
         }
         Section("Advanced") {
             OutlinedTextField(m.modelYear, { m.modelYear = it; a.setModelYear(it) }, Modifier.fillMaxWidth(),
@@ -526,3 +534,57 @@ fun SettingsScreen(m: UiModel, a: Actions) {
     }
 }
 
+
+// --- Live data: every signal the logger is reading ---------------------------------------
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun LiveScreen(m: UiModel, a: Actions) {
+    var filter by rememberSaveable { mutableStateOf("") }
+    var byCommand by rememberSaveable { mutableStateOf(false) }
+    val now = System.currentTimeMillis()
+    val q = filter.trim().lowercase()
+    val rows = m.live.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.id.lowercase().contains(q) || it.key.lowercase().contains(q) }
+        .sortedBy { it.name.lowercase() }
+    Page("Live data", if (m.live.isEmpty()) null else "${rows.size} signals") {
+        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth(), label = { Text("Signal, ID or command") }, singleLine = true)
+        Choice("Group", listOf("az" to "A–Z", "cmd" to "By command"), if (byCommand) "cmd" else "az") { byCommand = it == "cmd" }
+        if (m.live.isEmpty()) Section { Muted(if (m.logging) "Waiting for the first readings…" else "Start logging to see live data.") }
+        else {
+            val groups = if (byCommand) rows.groupBy { it.key.ifEmpty { "Other" } }.toSortedMap() else sortedMapOf("" to rows)
+            for ((key, list) in groups) Section(key.ifEmpty { null }) {
+                list.forEachIndexed { i, r -> if (i > 0) HorizontalDivider(); LiveRowView(m, a, r, now) }
+            }
+            Muted("Touch and hold a signal to poll its command fast, medium or slow (from the next connect).")
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun LiveRowView(m: UiModel, a: Actions, r: uk.co.ashunt.carmonitor.core.LiveRow, now: Long) {
+    var menu by remember { mutableStateOf(false) }
+    val planned = m.planTiers[r.key]
+    val tier = (planned ?: r.tier)?.let { uk.co.ashunt.carmonitor.core.PollPlan.NAMES[it] }.orEmpty() + if (planned != null) " (plan)" else ""
+    val age = (now - r.atMs) / 1000
+    Box {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { if (r.key.isNotEmpty()) menu = true }),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(r.name, style = MaterialTheme.typography.bodyLarge)
+                Text(listOf(r.id, r.key, tier).filter { it.isNotEmpty() }.joinToString(" · "), fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(if (r.unit.isEmpty()) r.value else r.value + " " + r.unit, style = MaterialTheme.typography.titleMedium)
+                Text(if (age < 2) "now" else if (age < 90) "$age s ago" else "${age / 60} min ago", fontSize = 11.sp,
+                    color = if (age > 30) Color(0xFFE08A00) else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            listOf(2 to "Poll fast", 1 to "Poll medium", 0 to "Poll slow").forEach { (t, label) ->
+                androidx.compose.material3.DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; a.setTier(r.key, t) })
+            }
+            if (planned != null) androidx.compose.material3.DropdownMenuItem(text = { Text("Default tier") }, onClick = { menu = false; a.setTier(r.key, null) })
+        }
+    }
+}

@@ -39,6 +39,8 @@ object Status {
     @Volatile var detail = ""
     @Volatile var mqtt = false
     @Volatile var live: Map<String, String> = emptyMap()
+    /** Every signal with its name, unit, command and tier, for the Live data screen. */
+    @Volatile var liveRows: List<uk.co.ashunt.carmonitor.core.LiveRow> = emptyList()
     /** Latest dashboard numbers from the running session, or null when not logging. */
     @Volatile var dash: uk.co.ashunt.carmonitor.core.DashSnapshot? = null
     private val logLines = ArrayDeque<String>()
@@ -276,6 +278,7 @@ class ObdService : Service() {
                                     k to when (val d = v.first) { is Decoded.Num -> "%.2f".format(Locale.UK, d.v); is Decoded.Text -> d.v }
                                 }
                                 Status.dash = engine.snapshot()
+                                Status.liveRows = engine.liveRows()
                                 Status.detail = if (engine.tripActive) "trip active" + (if (engine.regenActive) " · REGEN" else "") else "idle"
                                 w.flush()
                             }

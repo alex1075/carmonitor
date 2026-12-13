@@ -14,6 +14,8 @@ final class Session: ObservableObject {
     }
     /// The drive in progress, for the dashboard. Distance is integrated from the car's speed.
     struct Trip { var started: Date?; var km = 0.0; var lastSpeed: (Double, Date)? }
+    /// Fuel and DPF figures for the dashboard (FuelTracker, as the Android app's DashSnapshot). Metric.
+    struct Dash { var remainingL: Double?; var rangeKm: Double?; var tripLPer100: Double?; var avgLPer100: Double?; var regen = false }
 
     @Published var state = "Stopped"
     @Published var running = false
@@ -23,6 +25,10 @@ final class Session: ObservableObject {
     @Published var logLines: [String] = []
     @Published var found: [BleLink.Found] = []
     @Published var trip = Trip()
+    @Published var dash = Dash()
+    private var fuel: FuelTracker?
+    /// Signals of validated commands: only these feed fuel and regen, so an unconfirmed candidate can't skew them.
+    private var validatedIds: Set<String> = []
     @Published var tiers = ""
     @Published var busy = ""
     /// Tier each polled command key is on this drive (after the poll plan), for the Live tab.
@@ -41,6 +47,8 @@ final class Session: ObservableObject {
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     static var plansDir: URL { docs.appendingPathComponent("pollplans") }
     static var sweepDir: URL { docs.appendingPathComponent("sweep") }
+    /// An overlay the user imported (OBDb v3 schema), loaded after the bundled one.
+    static var userOverlay: URL { docs.appendingPathComponent("overlay.json") }
     static var catalogFile: URL { docs.appendingPathComponent("obdb/catalog.json") }
     static var drivesDir: URL {
         let d = docs.appendingPathComponent("drives")
@@ -164,7 +172,7 @@ final class Session: ObservableObject {
                     try await Task.sleep(for: .seconds(10)); continue
                 }
                 // Sweep hits imported from the Android app: raw candidates the signalsets don't describe.
-                let sweep = settings.vin.isEmpty ? [] : SweepHits.commands(SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys ?? [],
+                let sweep = settings.vin.isEmpty || !settings.logSweepHits ? [] : SweepHits.commands(SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys ?? [],
                                                                            except: Set(cmds.map { $0.key }))
                 let used = cmds.filter { keys.contains($0.key) } + sweep
                 if !sweep.isEmpty { log("polling \(sweep.count) sweep hits as raw candidates") }
@@ -198,15 +206,34 @@ final class Session: ObservableObject {
                     + (settings.pollMode == "slots" ? " · slots \(settings.fastSlots)/\(settings.mediumSlots)/\(6 - settings.fastSlots - settings.mediumSlots)" : "")
                 tierOf = Dictionary(used.map { ($0.key, Logger.tier($0, plan: plan)) }, uniquingKeysWith: { a, _ in a })
                 trip = Trip(started: Date())
-                if let up = uploader() { await up.setDefs(HaDefs.defs(for: used, plan: plan)); await up.setStatus("online") }
+                if let up = uploader() {
+                    await up.setDefs(HaDefs.defs(for: used.filter { settings.candidates || $0.validated }, plan: plan))
+                    await up.setStatus("online")
+                }
+                validatedIds = Set(used.filter { $0.validated }.flatMap { $0.signals.map { $0.id } })
+                let f = FuelTracker(fuel: .petrol, tankLitres: settings.tankLitres > 0 ? settings.tankLitres : nil,
+                                    assumedLambda: settings.assumedLambda > 0 ? settings.assumedLambda : nil)
+                f.restore(settings.fuelState)
+                f.startTrip()
+                fuel = f; dash = Dash()
                 if settings.gps { location.start() }
                 state = "Logging"
                 log("logging \(used.count) commands to \(d.url.lastPathComponent)")
+                let ticker = Task { @MainActor in
+                    var n = 0
+                    while !Task.isCancelled {
+                        self.fuelTick(); n += 1
+                        if n % 60 == 0 { self.settings.fuelState = f.state() }
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
+                defer { ticker.cancel() }
                 try await logger.run(stop: { Task.isCancelled })
             } catch {
                 if !Task.isCancelled { log("stopped: \(error.localizedDescription)") }
             }
             location.stop()
+            if let f = fuel { f.endTrip(); settings.fuelState = f.state(); fuel = nil }
             csv = nil
             drive?.close()
             if let d = drive, (try? FileManager.default.attributesOfItem(atPath: d.url.path)[.size] as? Int) ?? 0 <= 30 {
@@ -242,6 +269,7 @@ final class Session: ObservableObject {
             if let d = (try? Data(contentsOf: file)) ?? Session.bundled("obdb", repo) { sets.append(try SignalSet.parse(name: repo, json: d)) }
             if let d = Session.bundled("overlay", repo) { sets.append(try SignalSet.parse(name: "overlay", json: d)) }
         }
+        if let d = try? Data(contentsOf: Session.userOverlay) { sets.append(try SignalSet.parse(name: "user overlay", json: d)) }
         return SignalSet.merge(name: repo.isEmpty ? "generic" : repo, sets)
     }
 
@@ -383,6 +411,69 @@ final class Session: ObservableObject {
     static let speedIds: Set<String> = ["VSS", "CX5_VSS"]
     /// First present number among ids (OBDb names differ per car: VSS vs CX5_VSS).
     func number(_ ids: String...) -> Double? { ids.lazy.compactMap { self.live[$0]?.number }.first }
+
+    /// Once a second while logging: fuel level, rate, economy and range, and whether the DPF is regenerating.
+    private func fuelTick() {
+        guard let f = fuel else { return }
+        if let t = live["FUEL_TYP"]?.value, let type = FuelType.fromJ1979(t) { f.fuel = type }
+        let v: (String) -> Double? = { id in self.validatedIds.contains(id) ? self.live[id]?.number : nil }
+        f.observeLevel(v)
+        f.update(Int64(Date().timeIntervalSince1970 * 1000), v, speedKmh: v("VSS") ?? v("CX5_VSS"))
+        // Regen: the J1979 status if the ECU has it, else post-DPF exhaust above 450 °C (Android's rule).
+        let regen = v("PF_REGEN_STAT").map { $0 >= 1 }
+            ?? ["MZD_EGT_POST_DPF", "DPF1_OUTT", "CX5_EXH_GAS_T_2"].lazy.compactMap(v).first.map { $0 >= 450 }
+            ?? dash.regen
+        dash = Dash(remainingL: f.remainingLitres(v), rangeKm: f.rangeKm(v), tripLPer100: f.tripLPer100,
+                    avgLPer100: f.fillToFillLPer100 ?? f.longRunLPer100, regen: regen)
+    }
+
+    // MARK: export and overlay
+
+    /// The newest drive CSV on the phone.
+    var lastDrive: URL? {
+        (try? FileManager.default.contentsOfDirectory(at: Session.drivesDir, includingPropertiesForKeys: nil))?
+            .filter { $0.lastPathComponent.hasPrefix("drive-") && $0.pathExtension == "csv" }
+            .max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// A GPX track from the last drive's GPS rows, written to a temporary file; nil without GPS.
+    func lastTrack() -> URL? {
+        guard let f = lastDrive, let text = try? String(contentsOf: f, encoding: .utf8) else { return nil }
+        var lat: [Int64: String] = [:], pts: [(Int64, String, String)] = []
+        for line in text.split(separator: "\n") {
+            let p = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard p.count >= 4, let ts = Int64(p[0]) else { continue }
+            if p[2] == "GPS_LAT" { lat[ts] = p[3] } else if p[2] == "GPS_LON", let la = lat[ts] { pts.append((ts, la, p[3])) }
+        }
+        if pts.isEmpty { return nil }
+        let iso = ISO8601DateFormatter()
+        let seg = pts.map { "<trkpt lat=\"\($0.1)\" lon=\"\($0.2)\"><time>\(iso.string(from: Date(timeIntervalSince1970: Double($0.0) / 1000)))</time></trkpt>" }
+        let gpx = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"CarMonitor\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><name>"
+            + f.deletingPathExtension().lastPathComponent + "</name><trkseg>\n" + seg.joined(separator: "\n") + "\n</trkseg></trk></gpx>\n"
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(f.deletingPathExtension().lastPathComponent + ".gpx")
+        return (try? Data(gpx.utf8).write(to: out)) != nil ? out : nil
+    }
+
+    /// Import an overlay JSON (OBDb v3 schema, as on Android); discovery runs again so its commands are tried.
+    func importOverlay(_ url: URL) -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let d = try Data(contentsOf: url)
+            let set = try SignalSet.parse(name: "user overlay", json: d)
+            try d.write(to: Session.userOverlay)
+            settings.setSupported(nil, for: settings.vehicleKey)
+            return "Overlay imported: \(set.commands.count) commands. Discovery runs on the next connect."
+        } catch { return "Not an overlay: \(error.localizedDescription)" }
+    }
+
+    func removeOverlay() -> String {
+        try? FileManager.default.removeItem(at: Session.userOverlay)
+        settings.setSupported(nil, for: settings.vehicleKey)
+        return "Imported overlay removed"
+    }
+
+    var hasUserOverlay: Bool { FileManager.default.fileExists(atPath: Session.userOverlay.path) }
 
     private func addSpeed(_ kmh: Double, _ at: Date) {
         if let (v, t) = trip.lastSpeed {

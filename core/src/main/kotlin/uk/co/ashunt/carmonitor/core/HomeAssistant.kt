@@ -100,6 +100,9 @@ object HaDiscovery {
         "litersPerHour" to "L/h", "newtonMeters" to "N·m", "hertz" to "Hz", "milliamperes" to "mA",
         "amps" to "A", "kilowatts" to "kW", "kilowattHours" to "kWh", "liters" to "L", "psi" to "psi",
     )
+    /** HA's unit symbol for an OBDb unit name ("kilometersPerHour" -> "km/h"), or null. */
+    fun unitSymbol(obdb: String?): String? = obdb?.let { UNIT[it] }
+
     private val DEVICE_CLASS = mapOf(
         "celsius" to "temperature", "kilopascal" to "pressure", "bars" to "pressure", "psi" to "pressure",
         "volts" to "voltage", "kilometers" to "distance", "kilometersPerHour" to "speed",
