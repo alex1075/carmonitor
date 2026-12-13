@@ -23,11 +23,13 @@
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
 
+    <!-- Cleartext allowed so a local http://192.168.x.x:8123 HA works; the app warns about http:// to non-local hosts -->
     <application
         android:name=".CarMonitorApp"
         android:label="CarMonitor"
         android:icon="@drawable/ic_car"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.CarMonitor">
 
         <activity

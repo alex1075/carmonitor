@@ -29,14 +29,18 @@ type: custom:carmonitor-map
 car: My car        # optional: the car's name or entry id; default is the car that drove most recently
 signal: VSS        # optional: the signal to colour by when a drive opens; default is speed, if the car reports it
 height: 360        # optional, pixels
+# optional, your own basemap ({z}/{x}/{y}, plus {s} if the provider uses subdomains a/b/c):
+# tile_url: https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=YOUR_KEY
+# tile_url_dark: https://api.maptiler.com/maps/streets-v2-dark/{z}/{x}/{y}.png?key=YOUR_KEY
+# tile_attribution: '© MapTiler © OpenStreetMap contributors'
 ```
 
 - **Drive**: every stored drive, newest first. Drives without GPS are greyed out (turn on *Send location to HA*).
 - **Colour**: *None* for a plain line, or one signal at a time, coloured blue (lowest on the drive) to red (highest).
   Grey means no reading of that signal within 10 s of the GPS fix. A GPS gap over a minute leaves a hole.
 - Tap the line for the time and value at that point. The footer shows the distance and duration.
-- Your drive data stays in HA. The browser loads map tiles (OpenStreetMap data) from CARTO, as HA's own map does; the
-  dark style follows HA's dark mode.
+- Your drive data stays in HA. The browser loads map tiles from OpenStreetMap, or from `tile_url` if you set one. In
+  HA's dark mode the OpenStreetMap tiles are shown inverted; set `tile_url_dark` for a provider's own dark style.
 
 ## What the app sends
 The drive CSV is the queue. Every 3 s the app sends each drive file's rows past what that file already had accepted

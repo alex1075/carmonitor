@@ -123,6 +123,6 @@ class ReconnectingMqtt(
 /** Build the uplink chosen in settings. */
 fun Prefs.uplink(statusTopic: String, log: (String) -> Unit): Uplink = when (connMode) {
     "ha" -> HaRestSink(haUrl, haToken, log = log)
-    "integration" -> WebhookUplink(webhookUrl, logDir, statusTopic.removeSuffix("/logger/status"), uploadPast, log = log)
+    "integration" -> WebhookUplink(webhookUrl, logDir, statusTopic.removeSuffix("/logger/status"), uploadPast, flushMs = uploadSec * 1000L, log = log)
     else -> ReconnectingMqtt(brokerHost, brokerPort, brokerUser, brokerPass, statusTopic, log)
 }
