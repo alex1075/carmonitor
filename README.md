@@ -15,6 +15,7 @@ repos), plus the generic SAE J1979 PIDs every OBD-II car speaks.
   `https://github.com/alex1075/carmonitor/releases/latest/download/altstore.json`. See the wiki's *iPhone* page.
 
 Docs: see the [wiki](../../wiki) (sources in `docs/wiki/`). Licence: [MIT](LICENSE) for the code; OBDb data is CC BY-SA 4.0.
+By Alexander Hunt ([@alex1075](https://github.com/alex1075)); see *Author and use of AI* below.
 
 ## Which Bluetooth OBD dongle to buy
 
@@ -134,6 +135,14 @@ request guards are checked against `spec/guard-vectors.json`.
 - CAN cars are the main target. Older K-line/J1850 cars may need a different `ATSP`.
 - OBDb coverage varies by model. Some repos are mostly petrol-car data, so diesel-specific values may need an overlay.
 - When the uplink is down, live values are dropped. Retained ones (trip summary, DTCs, discovery) are flushed on reconnect.
+
+## Author and use of AI
+
+CarMonitor is written and maintained by Alexander Hunt ([@alex1075](https://github.com/alex1075)).
+
+This repo was coded with the help of Claude by Anthropic. No generated code gets pushed and integrated without
+review, testing and real-world testing through recordings of drives. Commits with AI assistance are recorded with
+a `Co-Authored-By: Claude` trailer.
 
 ## Licence and data
 
