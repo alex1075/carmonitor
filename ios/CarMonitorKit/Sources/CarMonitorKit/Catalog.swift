@@ -35,6 +35,11 @@ public enum Catalog {
         }
     }
 
+    /// Entries on a GitHub listing page before filtering: under 100 means it was the last page.
+    public static func rawCount(_ json: Data) -> Int {
+        ((try? JSONSerialization.jsonObject(with: json)) as? [Any])?.count ?? 0
+    }
+
     public static func parseDirListing(_ json: Data) -> [String] {
         ((try? JSONSerialization.jsonObject(with: json)) as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.filter { $0.hasSuffix(".json") }
     }

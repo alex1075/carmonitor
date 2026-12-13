@@ -85,3 +85,43 @@ async def test_webhook_end_to_end(hass, hass_client_no_auth, hass_ws_client):
     await hass.async_block_till_done()
     assert hass.states.get('binary_sensor.test_car_logger').state == 'off'
     assert hass.states.get('sensor.test_car_engine_rpm').state == 'unavailable'
+
+def test_car_sync_store(tmp_path):
+    con = store.openStore(str(tmp_path) + '/c.db')
+    store.saveSignals(con, {'SWEEP_7E0_DAAA': {'name': 'Sweep', 'unit': None, 'expire': 900, 'text': False},
+                            'RPM': {'name': 'RPM', 'unit': 'rpm', 'expire': 60, 'text': False}})
+    vin = 'JMZKFGW2600608992'
+    c = store.syncCar(con, vin, {'7E0:22F40D'}, None)
+    assert c['sweepHits'] == ['7E0:22DAAA', '7E0:22F40D'] and c['pollPlan'] is None
+    c = store.syncCar(con, vin, set(), {'7E0:22DAAA': 'fast'})
+    assert c['sweepHits'] == ['7E0:22DAAA', '7E0:22F40D'] and c['pollPlan'] == {'7E0:22DAAA': 'fast'}
+    assert store.syncCar(con, vin, set(), None)['pollPlan'] == {'7E0:22DAAA': 'fast'}, 'a phone with no plan gets the stored one'
+    assert store.syncCar(con, 'OTHERVIN1234567', set(), None)['pollPlan'] is None, 'plans are per VIN'
+
+def test_car_sync_rejects_junk():
+    for bad in [{'car': []}, {'car': {'vin': 'x'}}, {'car': {'vin': 'JMZKFGW2600608992', 'sweepHits': ['7E0:1902']}},
+                {'car': {'vin': 'JMZKFGW2600608992', 'pollPlan': {'7E0:22DAAA': 'turbo'}}},
+                {'car': {'vin': 'JMZKFGW2600608992', 'sweepHits': ['7E0:22DAAA'] * 2001}}]:
+        try:
+            payload.parseCar(bad)
+            assert False, bad
+        except ValueError:
+            pass
+
+async def test_car_sync_webhook(hass, hass_client_no_auth):
+    assert await async_setup_component(hass, 'http', {})
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={'source': config_entries.SOURCE_USER})
+    r = await hass.config_entries.flow.async_configure(r['flow_id'], {'name': 'Sync car'})
+    entry = r['result']
+    await hass.async_block_till_done()
+    client = await hass_client_no_auth()
+    url = '/api/webhook/' + entry.data['webhook_id']
+    resp = await client.post(url, json={'car': {'vin': 'JMZKFGW2600608992', 'sweepHits': ['7e0:22daaa'], 'pollPlan': {'7E0:22DAAA': 'fast'}}})
+    assert resp.status == 200
+    j = await resp.json()
+    assert j['ok'] and j['car']['sweepHits'] == ['7E0:22DAAA'] and j['car']['pollPlan'] == {'7E0:22DAAA': 'fast'}
+    resp = await client.post(url, json={'car': {'vin': 'JMZKFGW2600608992'}})
+    j = await resp.json()
+    assert j['car']['pollPlan'] == {'7E0:22DAAA': 'fast'}, 'second phone gets the plan'
+    resp = await client.post(url, json={'car': {'vin': 'bad'}})
+    assert resp.status == 400

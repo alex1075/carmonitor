@@ -118,7 +118,7 @@ interface Actions {
     fun setAssumedLambda(v: String)
     fun chooseDongle(); fun scanAndPair(); fun scanBle()
     fun setAutostart(on: Boolean); fun chooseCarDevices(); fun linkCompanion()
-    fun importProfile(); fun exportProfile()
+    fun importProfile(); fun exportProfile(); fun syncWithHa()
     fun editConnection(); fun testConnection(); fun uploadDrives()
     fun setTopicBase(v: String); fun setDeviceName(v: String)
     fun setLayout(v: String); fun setTheme(v: String)
@@ -408,6 +408,8 @@ fun CarScreen(m: UiModel, a: Actions) {
                 OutlinedButton(onClick = a::importProfile, Modifier.weight(1f)) { Text("Import profile") }
                 OutlinedButton(onClick = a::exportProfile, Modifier.weight(1f)) { Text("Export profile") }
             }
+            OutlinedButton(onClick = a::syncWithHa, Modifier.fillMaxWidth()) { Text("Sync with Home Assistant") }
+            Muted("Shares this car's sweep hits and poll plan with the CarMonitor integration, so the iPhone app gets them. Also runs after each discovery.")
         }
     }
 }

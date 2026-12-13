@@ -88,6 +88,14 @@ async def handleWebhook(hass, webhook_id, request):
         data = await request.json()
     except ValueError:
         return web.json_response({'ok': False, 'error': 'body is not JSON'}, status=400)
+    if isinstance(data, dict) and 'car' in data and 'drive' not in data:
+        # Car sync: sweep hits and poll plan, shared between the Android and iPhone apps.
+        try:
+            c = payload.parseCar(data)
+        except ValueError as e:
+            return web.json_response({'ok': False, 'error': str(e)}, status=400)
+        car = await hass.async_add_executor_job(store.syncCar, entry.runtime_data['con'], c['vin'], c['sweep'], c['plan'])
+        return web.json_response({'ok': True, 'car': car})
     try:
         p = payload.parsePayload(data, MAX_ROWS)
     except ValueError as e:

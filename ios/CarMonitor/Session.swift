@@ -6,7 +6,14 @@ import CarMonitorKit
 /// the CarMonitor integration, and go back to waiting when the car switches off. Same shape as the Android service.
 @MainActor
 final class Session: ObservableObject {
-    struct Live: Identifiable { let id: String; let name: String; let value: String }
+    struct Live: Identifiable {
+        let id: String, name: String, value: String, unit: String, key: String
+        let number: Double?
+        let at: Date
+        var text: String { unit.isEmpty ? value : value + " " + unit }
+    }
+    /// The drive in progress, for the dashboard. Distance is integrated from the car's speed.
+    struct Trip { var started: Date?; var km = 0.0; var lastSpeed: (Double, Date)? }
 
     @Published var state = "Stopped"
     @Published var running = false
@@ -15,6 +22,12 @@ final class Session: ObservableObject {
     @Published var live: [String: Live] = [:]
     @Published var logLines: [String] = []
     @Published var found: [BleLink.Found] = []
+    @Published var trip = Trip()
+    @Published var tiers = ""
+    @Published var busy = ""
+    /// Tier each polled command key is on this drive (after the poll plan), for the Live tab.
+    @Published var tierOf: [String: Int] = [:]
+    @Published var gpsAuth = ""
 
     let settings = Settings()
     let ble = BleLink()
@@ -26,6 +39,9 @@ final class Session: ObservableObject {
     private var csv: CsvLog?
 
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    static var plansDir: URL { docs.appendingPathComponent("pollplans") }
+    static var sweepDir: URL { docs.appendingPathComponent("sweep") }
+    static var catalogFile: URL { docs.appendingPathComponent("obdb/catalog.json") }
     static var drivesDir: URL {
         let d = docs.appendingPathComponent("drives")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -50,14 +66,53 @@ final class Session: ObservableObject {
                 if l.speed >= 0 { csv.row(ts: ts, key: "gps", signal: "GPS_SPEED_KMH", value: String(format: "%.1f", l.speed * 3.6), raw: "") }
             }
         }
+        loadLog()
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        log("CarMonitor \(v) started · adapter \(settings.adapterName.isEmpty ? "none" : settings.adapterName) · " +
+            "\(settings.vehicleLabel.isEmpty ? "generic OBD-II" : settings.vehicleLabel)" +
+            (settings.vin.isEmpty ? "" : " · VIN \(settings.vin)") + " · HA \(settings.webhookUrl.hasPrefix("http") ? "webhook set" : "not set")" +
+            " · autostart \(settings.autoStart ? "on" : "off")")
+        location.onAuth = { [weak self] st in Task { @MainActor in self?.gpsAuth = Session.describe(st) } }
+        gpsAuth = Session.describe(location.status)
+        if settings.gps { location.requestPermission() }
         uplinkTask = Task { await uplinkLoop() }
+        if !settings.vin.isEmpty { Task { _ = await self.syncWithHa(quiet: true) } }
         if settings.autoStart && settings.adapterId != nil { start() }
     }
 
+    /// The app log, kept on the phone (Documents/app.log, last 2000 lines) so it survives restarts and
+    /// background launches, and shown in the Log tab (last 500).
+    static var logFile: URL { docs.appendingPathComponent("app.log") }
+    private static let logFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "dd MMM HH:mm:ss"; return f }()
+
     func log(_ s: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        logLines.append(f.string(from: Date()) + " " + s)
-        if logLines.count > 300 { logLines.removeFirst(logLines.count - 300) }
+        let line = Session.logFmt.string(from: Date()) + " " + s
+        logLines.append(line)
+        if logLines.count > 500 { logLines.removeFirst(logLines.count - 500) }
+        if let h = try? FileHandle(forWritingTo: Session.logFile) {
+            h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); try? h.close()
+        } else {
+            try? Data((line + "\n").utf8).write(to: Session.logFile)
+        }
+    }
+
+    private func loadLog() {
+        guard let text = try? String(contentsOf: Session.logFile, encoding: .utf8) else { return }
+        var lines = text.split(separator: "\n").map(String.init)
+        if lines.count > 2000 {   // trim the file now and then
+            lines = Array(lines.suffix(2000))
+            try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: Session.logFile)
+        }
+        logLines = Array(lines.suffix(500))
+    }
+
+    static func describe(_ st: CLAuthorizationStatus) -> String {
+        switch st {
+        case .authorizedAlways: return "Allowed always: the route records with the screen off"
+        case .authorizedWhenInUse: return "Allowed while using: the route stops when the screen locks. Choose Always in Settings."
+        case .denied, .restricted: return "Location is off for CarMonitor: turn it on in Settings to record routes"
+        default: return "Not asked yet"
+        }
     }
 
     // MARK: logging
@@ -89,6 +144,10 @@ final class Session: ObservableObject {
                 state = "Talking to the adapter…"
                 let elm = Elm327(transport: ble, log: { s in Task { @MainActor in self.log(s) } })
                 try await elm.initialise()
+                await readVin(elm)
+                // Share sweep hits / plan with HA in the background (no network on the road must not delay logging);
+                // what arrives applies from the next connect.
+                Task { _ = await self.syncWithHa(quiet: true) }
                 let cmds = try loadSignals().forYear(settings.year == 0 ? nil : settings.year)
                 let key = settings.vehicleKey
                 let logger0 = Logger(elm: elm, commands: cmds, csv: nil, onValue: { _, _, _ in })
@@ -104,7 +163,11 @@ final class Session: ObservableObject {
                     ble.disconnect()
                     try await Task.sleep(for: .seconds(10)); continue
                 }
-                let used = cmds.filter { keys.contains($0.key) }
+                // Sweep hits imported from the Android app: raw candidates the signalsets don't describe.
+                let sweep = settings.vin.isEmpty ? [] : SweepHits.commands(SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys ?? [],
+                                                                           except: Set(cmds.map { $0.key }))
+                let used = cmds.filter { keys.contains($0.key) } + sweep
+                if !sweep.isEmpty { log("polling \(sweep.count) sweep hits as raw candidates") }
                 // An adapter powered from the OBD port stays up with the engine off: only start a drive (CSV, GPS)
                 // when the car actually answers.
                 if let c = used.first(where: { $0.service == "01" }) ?? used.first,
@@ -116,16 +179,26 @@ final class Session: ObservableObject {
                 let names = Dictionary(used.flatMap { c in c.signals.map { ($0.id, ($0.name, HaDefs.haUnit($0.fmt.unit) ?? "")) } }, uniquingKeysWith: { a, _ in a })
                 let d = try CsvLog(dir: Session.drivesDir)
                 drive = d; csv = d
-                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }) { id, v, _ in
-                    let text: String
-                    switch v { case .num(let x): text = Logger.fmtNum(x); case .text(let s): text = s }
+                let keyOf = Dictionary(used.flatMap { c in c.signals.map { ($0.id, c.key) } }, uniquingKeysWith: { a, _ in a })
+                let plan = settings.vin.isEmpty ? [:] : (PollPlan.load(dir: Session.plansDir, vin: settings.vin)?.tiers ?? [:])
+                let logger = Logger(elm: elm, commands: used, csv: d, log: { s in Task { @MainActor in self.log(s) } }, plan: plan,
+                                    slots: settings.pollMode == "slots" ? .init(fast: settings.fastSlots, medium: settings.mediumSlots) : nil) { id, v, ts in
+                    let text: String, num: Double?
+                    switch v { case .num(let x): text = Logger.fmtNum(x); num = x; case .text(let s): text = s; num = nil }
+                    let at = Date(timeIntervalSince1970: Double(ts) / 1000)
                     Task { @MainActor in
                         let n = names[id] ?? (id, "")
-                        self.live[id] = Live(id: id, name: n.0, value: text + (n.1.isEmpty ? "" : " " + n.1))
+                        self.live[id] = Live(id: id, name: n.0, value: text, unit: n.1, key: keyOf[id] ?? "", number: num, at: at)
+                        if Session.speedIds.contains(id), let kmh = num { self.addSpeed(kmh, at) }
                     }
                 }
-                await logger.use(supported: keys)
-                if let up = uploader() { await up.setDefs(HaDefs.defs(for: used)); await up.setStatus("online") }
+                await logger.use(supported: keys + sweep.map { $0.key })
+                let t = await logger.tierCounts()
+                tiers = "\(t.fast) fast · \(t.medium) medium · \(t.slow) slow" + (plan.isEmpty ? "" : " (poll plan)")
+                    + (settings.pollMode == "slots" ? " · slots \(settings.fastSlots)/\(settings.mediumSlots)/\(6 - settings.fastSlots - settings.mediumSlots)" : "")
+                tierOf = Dictionary(used.map { ($0.key, Logger.tier($0, plan: plan)) }, uniquingKeysWith: { a, _ in a })
+                trip = Trip(started: Date())
+                if let up = uploader() { await up.setDefs(HaDefs.defs(for: used, plan: plan)); await up.setStatus("online") }
                 if settings.gps { location.start() }
                 state = "Logging"
                 log("logging \(used.count) commands to \(d.url.lastPathComponent)")
@@ -146,17 +219,30 @@ final class Session: ObservableObject {
         }
     }
 
-    /// SAEJ1979 and the generic fixes (bundled), then the chosen vehicle's OBDb file (downloaded in Setup).
+    static func bundled(_ dir: String, _ name: String) -> Data? {
+        Bundle.main.url(forResource: name, withExtension: "json", subdirectory: dir).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// Same layers as the Android app (Prefs.library): SAE J1979 + generic fixes (bundled), the make's shared file,
+    /// the model's file (downloaded, or bundled for the CX-5), then the model's overlay (bundled), later winning.
+    /// The overlay is where the CX-5's diesel DIDs live, so poll plans for them only match with it loaded.
     func loadSignals() throws -> SignalSet {
         var sets: [SignalSet] = []
-        for (name, file) in [("SAEJ1979", "SAEJ1979"), ("fixes", "_fixes")] {
-            if let u = Bundle.main.url(forResource: file, withExtension: "json") { sets.append(try SignalSet.parse(name: name, json: try Data(contentsOf: u))) }
+        if let d = Session.bundled("obdb", "SAEJ1979") { sets.append(try SignalSet.parse(name: "SAEJ1979", json: d)) }
+        if let d = Session.bundled("overlay", "_fixes") { sets.append(try SignalSet.parse(name: "fixes", json: d)) }
+        let repo = settings.vehicleRepo
+        if !repo.isEmpty {
+            if let v = Catalog.parseRepoName(repo), !v.isMakeFallback {
+                let make = v.make.replacingOccurrences(of: " ", with: "-")
+                if let d = try? Data(contentsOf: Session.docs.appendingPathComponent("obdb/" + make + "-make.json")) {
+                    sets.append(try SignalSet.parse(name: make, json: d))
+                }
+            }
+            let file = Session.docs.appendingPathComponent("obdb/" + repo + "-" + settings.vehicleFile)
+            if let d = (try? Data(contentsOf: file)) ?? Session.bundled("obdb", repo) { sets.append(try SignalSet.parse(name: repo, json: d)) }
+            if let d = Session.bundled("overlay", repo) { sets.append(try SignalSet.parse(name: "overlay", json: d)) }
         }
-        if !settings.vehicleRepo.isEmpty {
-            let u = Session.docs.appendingPathComponent("obdb/" + settings.vehicleRepo + "-" + settings.vehicleFile)
-            if let data = try? Data(contentsOf: u) { sets.append(try SignalSet.parse(name: settings.vehicleRepo, json: data)) }
-        }
-        return SignalSet.merge(name: "vehicle", sets)
+        return SignalSet.merge(name: repo.isEmpty ? "generic" : repo, sets)
     }
 
     // MARK: Home Assistant
@@ -210,26 +296,236 @@ final class Session: ObservableObject {
 
     // MARK: vehicle
 
-    func searchVehicles(_ q: String) async throws -> [VehicleRef] {
-        var all: [VehicleRef] = []
-        for page in 1...5 {
-            let (data, _) = try await URLSession.shared.data(from: Catalog.reposPageURL(page))
-            let refs = Catalog.parseReposPage(data)
-            all += refs
-            if refs.count < 90 { break }
+    /// The whole OBDb catalogue, cached on the phone: GitHub allows 60 unauthenticated requests an hour and a
+    /// refresh is ~8 pages. A page with fewer than 100 entries is the last (counted before filtering, so archived
+    /// and template repos can't end the walk early).
+    func catalogue(refresh: Bool = false) async throws -> [VehicleRef] {
+        if !refresh {
+            // The phone's own refresh if there is one, else the snapshot shipped with the app: no network needed.
+            for data in [try? Data(contentsOf: Session.catalogFile), Bundle.main.url(forResource: "obdb-catalog", withExtension: "json").flatMap { try? Data(contentsOf: $0) }] {
+                if let data, let names = try? JSONDecoder().decode([String].self, from: data), !names.isEmpty {
+                    return names.compactMap(Catalog.parseRepoName)
+                }
+            }
         }
-        return Catalog.search(all, query: q)
+        var all: [VehicleRef] = []
+        for page in 1...20 {
+            var req = URLRequest(url: Catalog.reposPageURL(page))
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 403 || code == 429 {
+                throw LookupError("GitHub's limit for this network is used up (60 requests an hour, often shared on mobile data). The list built into the app still works: search without refreshing.")
+            }
+            if code != 200 { throw LookupError("GitHub answered HTTP \(code)") }
+            all += Catalog.parseReposPage(data)
+            if Catalog.rawCount(data) < 100 { break }
+        }
+        if all.isEmpty { throw LookupError("the OBDb catalogue came back empty") }
+        try FileManager.default.createDirectory(at: Session.catalogFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(all.map { $0.repo }).write(to: Session.catalogFile)
+        log("OBDb catalogue: \(all.count) vehicles")
+        return all
     }
 
+    func searchVehicles(_ q: String, refresh: Bool = false) async throws -> [VehicleRef] {
+        let all = try await catalogue(refresh: refresh)
+        let found = Catalog.search(all, query: q)
+        // Nothing for "Mazda CX-5 2.2"? Fall back to the make's own repo so the user still gets its signals.
+        if found.isEmpty, let make = q.split(separator: " ").first.map(String.init) {
+            return Catalog.search(all, query: make)
+        }
+        return found
+    }
+
+    /// What the search box starts with: the make from the VIN, else the chosen vehicle's make.
+    var suggestedQuery: String {
+        Catalog.makeFromVin(settings.vin) ?? Catalog.parseRepoName(settings.vehicleRepo)?.make ?? ""
+    }
+
+    func genericVehicle() {
+        settings.vehicleRepo = ""; settings.vehicleFile = ""; settings.vehicleLabel = ""
+        log("vehicle: generic OBD-II")
+        objectWillChange.send()
+    }
+
+    /// Connect, read the VIN and disconnect, without logging: for finding the car in Setup.
+    func identify() async -> String {
+        guard !running else { return settings.vin.isEmpty ? "Stop logging first" : "VIN \(settings.vin)" }
+        guard let id = settings.adapterId else { return "Pick your adapter first" }
+        busy = "Reading the VIN…"
+        defer { busy = ""; ble.disconnect() }
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { g in
+                g.addTask { try await self.ble.connect(id) }
+                g.addTask { try await Task.sleep(for: .seconds(20)); throw LookupError("adapter not found: is the car on?") }
+                try await g.next(); g.cancelAll()
+            }
+            let elm = Elm327(transport: ble, log: { s in Task { @MainActor in self.log(s) } })
+            try await elm.initialise()
+            await readVin(elm)
+        } catch { return error.localizedDescription }
+        if settings.vin.isEmpty { return "The car didn't report a VIN (ignition on?)" }
+        let make = Catalog.makeFromVin(settings.vin)
+        return "VIN \(settings.vin)" + (make.map { " · \($0)" } ?? "") + (settings.year > 0 ? " · \(settings.year)" : "")
+    }
+
+    private func readVin(_ elm: Elm327) async {
+        guard case let .positive(data, _, _) = try? await elm.request("0902"), let vin = Vin.parse(data) else { return }
+        if vin != settings.vin { log("VIN \(vin)") }
+        settings.vin = vin
+        if settings.year == 0, let y = Catalog.yearFromVin(vin) { settings.year = y; log("model year \(y) from the VIN") }
+        objectWillChange.send()
+    }
+
+    // MARK: dashboard
+
+    static let speedIds: Set<String> = ["VSS", "CX5_VSS"]
+    /// First present number among ids (OBDb names differ per car: VSS vs CX5_VSS).
+    func number(_ ids: String...) -> Double? { ids.lazy.compactMap { self.live[$0]?.number }.first }
+
+    private func addSpeed(_ kmh: Double, _ at: Date) {
+        if let (v, t) = trip.lastSpeed {
+            let dt = at.timeIntervalSince(t)
+            if dt > 0 && dt < 30 { trip.km += (v + kmh) / 2 * dt / 3600 }   // a long gap is a dropout: don't guess
+        }
+        trip.lastSpeed = (kmh, at)
+    }
+
+    // MARK: poll plan
+
+    var plan: PollPlan? { settings.vin.isEmpty ? nil : PollPlan.load(dir: Session.plansDir, vin: settings.vin) }
+
+    var planNote: String {
+        if settings.vin.isEmpty { return "No VIN yet: connect to the car (or Read VIN) first" }
+        guard let p = plan else { return "No poll plan for \(settings.vin)" }
+        return "\(p.tiers.count) overrides for \(p.vin)"
+    }
+
+    func importPlan(_ url: URL) -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let p = try PollPlan.fromJson(try Data(contentsOf: url))
+            try p.save(dir: Session.plansDir)
+            log("poll plan imported for \(p.vin): \(p.tiers.count) overrides")
+            objectWillChange.send()
+            let other = !settings.vin.isEmpty && p.vin != settings.vin
+            return "Poll plan saved for \(p.vin): \(p.tiers.count) overrides" +
+                (other ? " (not the current car: used when that VIN connects)" : running ? ". Applies from the next connect." : ".")
+        } catch {
+            return "Couldn't import: \(error.localizedDescription)"
+        }
+    }
+
+    /// Put one command on a tier in this car's poll plan (creating the plan), from the Live tab.
+    /// nil removes the override. Applies from the next connect, like an imported plan.
+    func setTier(_ key: String, _ tier: Int?) -> String {
+        guard !settings.vin.isEmpty else { return "No VIN yet: the plan is kept per car" }
+        var tiers = plan?.tiers ?? [:]
+        tiers[key] = tier
+        do {
+            try PollPlan(vin: settings.vin, tiers: tiers).save(dir: Session.plansDir)
+            objectWillChange.send()
+            return "\(key) → \(tier.flatMap { PollPlan.names[$0] } ?? "default"). Applies from the next connect."
+        } catch { return error.localizedDescription }
+    }
+
+    var sweepCount: Int { settings.vin.isEmpty ? 0 : SweepHits.load(dir: Session.sweepDir, vin: settings.vin)?.keys.count ?? 0 }
+
+    /// Import an Android profile export (or per-VIN sweep file): its sweep hits are polled from the next connect,
+    /// and its VIN and discovery results are used if the phone has none yet.
+    func importProfile(_ url: URL) -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let h = try SweepHits.fromJson(try Data(contentsOf: url))
+            if !settings.vin.isEmpty && settings.vin != h.vin {
+                return "That profile is for \(h.vin), but this car is \(settings.vin): not imported"
+            }
+            if settings.vin.isEmpty { settings.vin = h.vin }
+            if settings.year == 0, let y = h.modelYear { settings.year = y }
+            let all = try h.merged(into: Session.sweepDir)
+            log("profile imported for \(h.vin): \(h.keys.count) sweep hits (\(all.keys.count) kept)")
+            objectWillChange.send()
+            return "\(all.keys.count) sweep hits for \(h.vin): polled as raw candidates from the next connect. Touch and hold one in Live data to poll it faster."
+        } catch {
+            return "Couldn't import: \(error.localizedDescription)"
+        }
+    }
+
+    /// Merge this car's sweep hits and poll plan with Home Assistant's (CarMonitor integration, same webhook).
+    /// The phone's plan, if it has one, replaces HA's; without one it takes HA's. Sweep hits only grow.
+    func syncWithHa(quiet: Bool = false) async -> String {
+        guard !settings.vin.isEmpty else { return "No VIN yet: Read VIN first" }
+        guard settings.webhookUrl.hasPrefix("http"), let url = URL(string: settings.webhookUrl) else { return "Set the Home Assistant webhook first" }
+        let vin = settings.vin
+        let local = SweepHits.load(dir: Session.sweepDir, vin: vin)?.keys ?? []
+        do {
+            let (code, data) = try await Uploader.httpPost(url, CarSync.request(vin: vin, sweep: local, plan: plan))
+            guard (200..<300).contains(code) || code == 400 else { throw LookupError("Home Assistant answered HTTP \(code)") }
+            let r = try CarSync.parse(data, vin: vin)
+            let all = try r.sweep.merged(into: Session.sweepDir)
+            let hadPlan = plan != nil
+            if !hadPlan, let p = r.plan { try p.save(dir: Session.plansDir) }
+            objectWillChange.send()
+            let msg = "Synced with Home Assistant: \(all.keys.count) sweep hits" +
+                (r.plan == nil ? ", no poll plan" : hadPlan ? ", poll plan sent" : ", poll plan received (\(r.plan!.tiers.count) overrides)")
+            log(msg)
+            return msg
+        } catch {
+            let msg = "Sync with Home Assistant failed: \(error.localizedDescription)"
+            log(msg)
+            return msg
+        }
+    }
+
+    func removePlan() {
+        guard !settings.vin.isEmpty else { return }
+        try? FileManager.default.removeItem(at: Session.plansDir.appendingPathComponent(PollPlan.fileName(vin: settings.vin)))
+        objectWillChange.send()
+    }
+
+    /// The current car's plan file, to share; nil without one.
+    var planFile: URL? {
+        guard plan != nil else { return nil }
+        return Session.plansDir.appendingPathComponent(PollPlan.fileName(vin: settings.vin))
+    }
+
+    struct LookupError: LocalizedError { let message: String; init(_ m: String) { message = m }; var errorDescription: String? { message } }
+
+    private static func get(_ url: URL) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw LookupError(code == 403 || code == 429 ? "GitHub limit reached for this network" : "HTTP \(code) for \(url.lastPathComponent)") }
+        return data
+    }
+
+    /// Download the model's signalset (year file if there is one) and the make's shared file. The year listing uses
+    /// the rate-limited GitHub API, so when it fails we take default.json from raw.githubusercontent.com (not
+    /// limited); with no network at all, a bundled file (the CX-5) still works.
     func chooseVehicle(_ v: VehicleRef) async throws {
-        let (listing, _) = try await URLSession.shared.data(from: Catalog.dirURL(repo: v.repo))
-        let file = Catalog.chooseFile(Catalog.parseDirListing(listing), year: settings.year == 0 ? nil : settings.year)
-        let (data, _) = try await URLSession.shared.data(from: Catalog.rawURL(repo: v.repo, file: file))
-        _ = try SignalSet.parse(name: v.repo, json: data)   // refuse a broken file before saving it
+        let year = settings.year == 0 ? nil : settings.year
+        var file = "default.json"
+        if let listing = try? await Session.get(Catalog.dirURL(repo: v.repo)) { file = Catalog.chooseFile(Catalog.parseDirListing(listing), year: year) }
         let dir = Session.docs.appendingPathComponent("obdb")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try data.write(to: dir.appendingPathComponent(v.repo + "-" + file))
+        do {
+            let data = try await Session.get(Catalog.rawURL(repo: v.repo, file: file))
+            _ = try SignalSet.parse(name: v.repo, json: data)   // refuse a broken file before saving it
+            try data.write(to: dir.appendingPathComponent(v.repo + "-" + file))
+        } catch {
+            guard Session.bundled("obdb", v.repo) != nil else { throw error }
+            log("download failed (\(error.localizedDescription)): using the bundled \(v.repo) file")
+        }
+        if !v.isMakeFallback {
+            let make = v.make.replacingOccurrences(of: " ", with: "-")
+            if let d = try? await Session.get(Catalog.rawURL(repo: make, file: "default.json")), (try? SignalSet.parse(name: make, json: d)) != nil {
+                try? d.write(to: dir.appendingPathComponent(make + "-make.json"))
+            }
+        }
         settings.vehicleRepo = v.repo; settings.vehicleFile = file; settings.vehicleLabel = v.label
         log("vehicle: \(v.label) (\(file))")
+        objectWillChange.send()
     }
 }
