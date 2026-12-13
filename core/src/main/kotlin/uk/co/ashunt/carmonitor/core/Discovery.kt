@@ -43,6 +43,8 @@ data class VehicleProfile(
     fun toJson(): String = MiniJson.write(linkedMapOf(
         "format" to format,
         "vin" to vin, "modelYear" to modelYear, "adapter" to adapter, "createdAtMs" to createdAtMs,
+        // Which car and signalset the profile belongs to, so an import can switch the app to it.
+        "vehicleRepo" to vehicleRepo, "signalsetFile" to signalsetFile,
         "mode01Supported" to mode01Supported.sorted(),
         "results" to results.values.sortedBy { it.key }.map { r ->
             linkedMapOf("key" to r.key, "support" to r.support.name, "raw" to r.rawHex, "note" to r.note)

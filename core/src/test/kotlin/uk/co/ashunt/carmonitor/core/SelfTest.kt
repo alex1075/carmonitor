@@ -213,6 +213,10 @@ object SelfTest {
         val again = VehicleProfile.fromJson(prof.toJson())
         eq(again.results.size, prof.results.size, "profile round-trip")
         eq(again.sweepHits, prof.sweepHits, "sweep hits round-trip")
+        val named = VehicleProfile.fromJson(prof.copy(vehicleRepo = "Mazda-CX-5", signalsetFile = "default.json").toJson())
+        eq(named.vehicleRepo, "Mazda-CX-5", "profile keeps its car (import restores the vehicle)")
+        eq(named.signalsetFile, "default.json", "profile keeps its signalset file")
+        eq(Wmi.make("JMZKFGW2600608992"), "Mazda", "an old profile's make from its VIN")
         println("discovery: ${prof.results.count { it.value.support == Support.SUPPORTED }} supported / ${prof.results.size} probed")
         return prof
     }

@@ -530,7 +530,8 @@ final class Session: ObservableObject {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            let h = try SweepHits.fromJson(try Data(contentsOf: url))
+            let data = try Data(contentsOf: url)
+            let h = try SweepHits.fromJson(data)
             if !settings.vin.isEmpty && settings.vin != h.vin {
                 return "That profile is for \(h.vin), but this car is \(settings.vin): not imported"
             }
@@ -538,8 +539,21 @@ final class Session: ObservableObject {
             if settings.year == 0, let y = h.modelYear { settings.year = y }
             let all = try h.merged(into: Session.sweepDir)
             log("profile imported for \(h.vin): \(h.keys.count) sweep hits (\(all.keys.count) kept)")
+            // The profile names its car (newer exports): switch to it. An older one doesn't: point at the VIN's make.
+            var car = ""
+            let repo = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["vehicleRepo"] as? String ?? ""
+            if !repo.isEmpty, repo != settings.vehicleRepo, let v = Catalog.parseRepoName(repo) {
+                car = " Switching the car to \(v.label)."
+                Task {
+                    do { try await chooseVehicle(v); log("vehicle from the profile: \(v.label)") }
+                    catch { log("couldn't switch to \(v.label): \(error.localizedDescription)") }
+                }
+            } else if repo.isEmpty && settings.vehicleRepo.isEmpty {
+                car = " This profile doesn't say which car it is: pick yours under Find your car in OBDb"
+                    + (Catalog.makeFromVin(h.vin).map { " (\($0), from the VIN)." } ?? ".")
+            }
             objectWillChange.send()
-            return "\(all.keys.count) sweep hits for \(h.vin): polled as raw candidates from the next connect. Touch and hold one in Live data to poll it faster."
+            return "\(all.keys.count) sweep hits for \(h.vin): polled as raw candidates from the next connect." + car
         } catch {
             return "Couldn't import: \(error.localizedDescription)"
         }
