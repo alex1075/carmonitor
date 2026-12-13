@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CarMonitorKit
 
 /// Choices kept on the phone. The webhook URL is the only credential, so it lives in the Keychain.
 final class Settings {
@@ -26,6 +27,24 @@ final class Settings {
     var fastSlots: Int { get { d.object(forKey: "fastSlots") as? Int ?? 3 } set { d.set(newValue, forKey: "fastSlots") } }
     var mediumSlots: Int { get { d.object(forKey: "mediumSlots") as? Int ?? 2 } set { d.set(newValue, forKey: "mediumSlots") } }
     var mph: Bool { get { d.bool(forKey: "mph") } set { d.set(newValue, forKey: "mph") } }
+    var gallons: Bool { get { d.bool(forKey: "gallons") } set { d.set(newValue, forKey: "gallons") } }
+    var fahrenheit: Bool { get { d.bool(forKey: "fahrenheit") } set { d.set(newValue, forKey: "fahrenheit") } }
+    var units: Units { Units(imperialSpeed: mph, gallons: gallons, fahrenheit: fahrenheit) }
+    /// "system", "light" or "dark", as on Android.
+    var theme: String { get { d.string(forKey: "theme") ?? "system" } set { d.set(newValue, forKey: "theme") } }
+    /// "extended" (cards) or "compact" (one list), as on Android.
+    var layout: String { get { d.string(forKey: "layout") ?? "extended" } set { d.set(newValue, forKey: "layout") } }
+    /// Diesel fuel estimate from airflow when the car reports no lambda / O2 %; 0 turns it off.
+    var assumedLambda: Double { get { d.object(forKey: "assumedLambda") as? Double ?? 1.8 } set { d.set(newValue, forKey: "assumedLambda") } }
+    /// Poll the sweep's unidentified DIDs as raw candidates (PID hunting).
+    var logSweepHits: Bool { get { d.object(forKey: "logSweepHits") as? Bool ?? true } set { d.set(newValue, forKey: "logSweepHits") } }
+    /// Unvalidated overlay DIDs as Home Assistant sensors.
+    var candidates: Bool { get { d.object(forKey: "candidates") as? Bool ?? true } set { d.set(newValue, forKey: "candidates") } }
+    /// Fuel tracker state between drives (long-run economy, fill-to-fill baseline).
+    var fuelState: [String: Double] {
+        get { d.dictionary(forKey: "fuelState") as? [String: Double] ?? [:] }
+        set { d.set(newValue, forKey: "fuelState") }
+    }
 
     /// Command keys that answered, per vehicle and year, so discovery runs once.
     func supported(for key: String) -> [String]? { d.stringArray(forKey: "supported." + key) }

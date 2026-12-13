@@ -13,6 +13,7 @@ struct RootView: View {
             HomeAssistantView().tabItem { Label("Home Assistant", systemImage: "house") }
             LogView().tabItem { Label("Log", systemImage: "list.bullet.rectangle") }
         }
+        .preferredColorScheme(s.settings.theme == "dark" ? .dark : s.settings.theme == "light" ? .light : nil)
     }
 }
 
@@ -31,20 +32,31 @@ struct DriveView: View {
                         Spacer()
                         Text(s.connected ? "HA connected" : "HA offline").font(.subheadline).foregroundStyle(.secondary)
                     }
-                    LazyVGrid(columns: cols, spacing: 12) {
-                        Tile(label: "Speed", value: speed, unit: s.settings.mph ? "mph" : "km/h")
-                        Tile(label: "RPM", value: fmt(s.number("RPM", "CX5_RPM")), unit: "")
-                        Tile(label: "Coolant", value: fmt(s.number("ECT", "CX5_ECT")), unit: "°C")
-                        Tile(label: "Exhaust", value: fmt(s.number("CX5_EXH_GAS_T_1", "MZD_EGT_POST_DPF", "DPF1_OUTT", "EGT11")), unit: "°C")
+                    if s.settings.layout == "compact" {
+                        HStack { ForEach(readings.prefix(2), id: \.0) { r in Tile(label: r.0, value: r.1, unit: r.2) } }
+                        VStack(spacing: 10) {
+                            ForEach(readings.dropFirst(2), id: \.0) { r in ListRow(label: r.0, value: (r.1 + " " + r.2).trimmingCharacters(in: .whitespaces)) }
+                            ListRow(label: "Fuel", value: fuelText)
+                            if let p = fuelPct { ProgressView(value: min(max(p / 100, 0), 1)) }
+                            ListRow(label: "Range", value: rangeText ?? "learning…")
+                            ListRow(label: "Economy", value: economyText ?? "learning…")
+                            ListRow(label: "DPF", value: dpfText)
+                            ListRow(label: "Trip", value: tripText)
+                        }
+                        .padding().background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+                    } else {
+                        LazyVGrid(columns: cols, spacing: 12) {
+                            ForEach(readings, id: \.0) { r in Tile(label: r.0, value: r.1, unit: r.2) }
+                        }
+                        Card(title: "Fuel") {
+                            Text(fuelText).font(.title3.weight(.semibold))
+                            if let p = fuelPct { ProgressView(value: min(max(p / 100, 0), 1)) }
+                            Text("Range " + (rangeText ?? "—") + " · economy " + (economyText ?? "learning"))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Card(title: "DPF") { Text(dpfText).font(.title3.weight(.semibold)) }
+                        Card(title: "This trip") { Text(tripText).font(.title3.weight(.semibold)) }
                     }
-                    Card(title: "Fuel") {
-                        Text(fuelText).font(.title3.weight(.semibold))
-                        if let p = s.number("FLI", "CX5_FLI") { ProgressView(value: min(max(p / 100, 0), 1)) }
-                    }
-                    if let dpf = s.number("MAZDA_DPF_REGEN_DIST") {
-                        Card(title: "DPF") { Text("\(dist(dpf)) since regen").font(.title3.weight(.semibold)) }
-                    }
-                    Card(title: "This trip") { Text(tripText).font(.title3.weight(.semibold)) }
                     Button(s.running ? "Stop logging" : "Start logging") { s.running ? s.stop() : s.start() }
                         .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity)
                     Text("Don't use or adjust the app while driving: set it up parked and let it run.")
@@ -57,18 +69,39 @@ struct DriveView: View {
         }
     }
 
+    private var u: Units { s.settings.units }
     private func fmt(_ v: Double?, _ dp: Int = 0) -> String { v.map { String(format: "%.\(dp)f", $0) } ?? "—" }
-    private var speed: String { fmt(s.number("VSS", "CX5_VSS").map { s.settings.mph ? $0 / 1.609344 : $0 }) }
-    private func dist(_ km: Double) -> String { s.settings.mph ? fmt(km / 1.609344) + " mi" : fmt(km) + " km" }
+    /// Speed, RPM, coolant and exhaust: (label, value, unit), in the display units.
+    private var readings: [(String, String, String)] {
+        [("Speed", fmt(s.number("VSS", "CX5_VSS").map(u.speed)), u.speedUnit),
+         ("RPM", fmt(s.number("RPM", "CX5_RPM")), ""),
+         ("Coolant", fmt(s.number("ECT", "CX5_ECT").map(u.temp)), u.tempUnit),
+         ("Exhaust", fmt(s.number("CX5_EXH_GAS_T_1", "MZD_EGT_POST_DPF", "DPF1_OUTT", "EGT11").map(u.temp)), u.tempUnit)]
+    }
+    private var fuelPct: Double? { s.number("FLI", "CX5_FLI") }
     private var fuelText: String {
-        guard let p = s.number("FLI", "CX5_FLI") else { return "—" }
-        let tank = s.settings.tankLitres
-        return tank > 0 ? String(format: "%.1f L · %.0f%%", tank * p / 100, p) : String(format: "%.0f%% (set the tank size in Car for litres)", p)
+        if let rem = s.dash.remainingL { return String(format: "%.1f %@", u.volume(rem), u.volumeUnit) + (fuelPct.map { String(format: " · %.0f%%", $0) } ?? "") }
+        if let p = fuelPct { return String(format: "%.0f%% (set the tank size in Car for litres)", p) }
+        return "—"
+    }
+    private var rangeText: String? { s.dash.rangeKm.map { fmt(u.distance($0)) + " " + u.distanceUnit } }
+    private var economyText: String? { (s.dash.tripLPer100 ?? s.dash.avgLPer100).map { fmt(u.economy($0), 1) + " " + u.economyUnit } }
+    private var dpfText: String {
+        guard s.running else { return "—" }
+        let since = s.number("MAZDA_DPF_REGEN_DIST").map { fmt(u.distance($0)) + " " + u.distanceUnit + " since regen" }
+        return ([s.dash.regen ? "Regenerating" : "No regen"] + [since].compactMap { $0 }).joined(separator: " · ")
     }
     private var tripText: String {
         guard s.running, let start = s.trip.started, s.state == "Logging" else { return "No trip" }
         let mins = Int(Date().timeIntervalSince(start) / 60)
-        return (s.settings.mph ? String(format: "%.1f mi", s.trip.km / 1.609344) : String(format: "%.1f km", s.trip.km)) + " · \(mins) min"
+        return fmt(u.distance(s.trip.km), 1) + " " + u.distanceUnit + " · \(mins) min"
+    }
+}
+
+struct ListRow: View {
+    let label: String, value: String
+    var body: some View {
+        HStack { Text(label); Spacer(); Text(value).fontWeight(.semibold).monospacedDigit() }
     }
 }
 
@@ -219,6 +252,9 @@ struct CarView: View {
     @State private var mode = "auto"
     @State private var fast = 3
     @State private var medium = 2
+    @State private var lambda = ""
+    @State private var logSweep = true
+    @State private var candidates = true
 
     var body: some View {
         NavigationStack {
@@ -245,6 +281,12 @@ struct CarView: View {
                     }.onChange(of: year) { _, v in s.settings.year = v }
                     TextField("Fuel tank (litres)", text: $tank).keyboardType(.decimalPad)
                         .onChange(of: tank) { _, v in s.settings.tankLitres = Double(v.replacingOccurrences(of: ",", with: ".")) ?? 0 }
+                    VStack(alignment: .leading, spacing: 2) {
+                        TextField("Assumed lambda (diesel)", text: $lambda).keyboardType(.decimalPad)
+                            .onChange(of: lambda) { _, v in s.settings.assumedLambda = Double(v.replacingOccurrences(of: ",", with: ".")) ?? 0 }
+                        Text("Diesel fuel estimate from airflow when the car reports no lambda: about 1.8 in town. 0 turns it off.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section {
                     HStack {
@@ -322,6 +364,19 @@ struct CarView: View {
                     Text("The iPhone can't sweep for unknown DIDs itself. Sync shares sweep hits and the poll plan with Home Assistant (it also runs on each connect), so hits found by the Android app arrive here. Or import a profile or sweep file.")
                 }
                 Section {
+                    Toggle("Log sweep hits", isOn: $logSweep).onChange(of: logSweep) { _, v in s.settings.logSweepHits = v }
+                    Toggle("Unvalidated candidates", isOn: $candidates).onChange(of: candidates) { _, v in s.settings.candidates = v }
+                } header: { Text("Options") } footer: {
+                    Text("Sweep hits: poll unidentified DIDs for PID hunting (turn off for everyday drives: it frees the adapter for real signals). Candidates: unvalidated overlay DIDs as Home Assistant sensors. Both apply from the next connect.")
+                }
+                Section {
+                    Button("Import overlay JSON…") { importKind = "overlay"; importing = true }
+                    if s.hasUserOverlay { Button("Remove imported overlay", role: .destructive) { message = s.removeOverlay() } }
+                    if let f = s.lastDrive { ShareLink("Export last drive (CSV)", item: f) }
+                    if let g = s.lastTrack() { ShareLink("Export last GPS track (GPX)", item: g) }
+                    ShareLink("Export app log", item: Session.logFile)
+                } header: { Text("Data & logs") }
+                Section {
                     Button("Rediscover supported signals") {
                         s.settings.setSupported(nil, for: s.settings.vehicleKey); message = "Discovery runs on the next connect"
                     }
@@ -331,7 +386,7 @@ struct CarView: View {
             .navigationTitle("Car")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText, .data]) { r in
                 switch r {
-                case .success(let url): message = importKind == "profile" ? s.importProfile(url) : s.importPlan(url)
+                case .success(let url): message = importKind == "profile" ? s.importProfile(url) : importKind == "overlay" ? s.importOverlay(url) : s.importPlan(url)
                 case .failure(let e): message = e.localizedDescription
                 }
             }
@@ -339,6 +394,8 @@ struct CarView: View {
                 year = s.settings.year; auto = s.settings.autoStart
                 mode = s.settings.pollMode; fast = s.settings.fastSlots; medium = s.settings.mediumSlots
                 tank = s.settings.tankLitres > 0 ? String(format: "%.0f", s.settings.tankLitres) : ""
+                lambda = String(format: "%.1f", s.settings.assumedLambda)
+                logSweep = s.settings.logSweepHits; candidates = s.settings.candidates
                 if query.isEmpty { query = s.suggestedQuery }
             }
         }
@@ -364,6 +421,10 @@ struct HomeAssistantView: View {
     @State private var gps = true
     @State private var past = false
     @State private var mph = false
+    @State private var gallons = false
+    @State private var fahrenheit = false
+    @State private var theme = "system"
+    @State private var layout = "extended"
     @State private var uploading = false
     @State private var message = ""
 
@@ -405,12 +466,27 @@ struct HomeAssistantView: View {
                     Picker("Speed & distance", selection: $mph) { Text("km/h").tag(false); Text("mph").tag(true) }
                         .pickerStyle(.segmented)
                         .onChange(of: mph) { _, v in s.settings.mph = v; s.objectWillChange.send() }
-                } header: { Text("Units") } footer: { Text("Display only: Home Assistant always receives metric.") }
+                    Picker("Fuel", selection: $gallons) { Text("Litres").tag(false); Text("Gallons").tag(true) }
+                        .pickerStyle(.segmented)
+                        .onChange(of: gallons) { _, v in s.settings.gallons = v; s.objectWillChange.send() }
+                    Picker("Temperature", selection: $fahrenheit) { Text("°C").tag(false); Text("°F").tag(true) }
+                        .pickerStyle(.segmented)
+                        .onChange(of: fahrenheit) { _, v in s.settings.fahrenheit = v; s.objectWillChange.send() }
+                } header: { Text("Units") } footer: { Text("Display only: Home Assistant always receives metric. Gallons show economy in UK mpg.") }
+                Section("Appearance") {
+                    Picker("Layout", selection: $layout) { Text("Extended").tag("extended"); Text("Compact").tag("compact") }
+                        .pickerStyle(.segmented)
+                        .onChange(of: layout) { _, v in s.settings.layout = v; s.objectWillChange.send() }
+                    Picker("Theme", selection: $theme) { Text("System").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark") }
+                        .pickerStyle(.segmented)
+                        .onChange(of: theme) { _, v in s.settings.theme = v; s.objectWillChange.send() }
+                }
                 if !message.isEmpty { Section { Text(message).font(.footnote) } }
             }
             .navigationTitle("Home Assistant")
             .onAppear {
                 webhook = s.settings.webhookUrl; gps = s.settings.gps; past = s.settings.uploadPast; mph = s.settings.mph
+                gallons = s.settings.gallons; fahrenheit = s.settings.fahrenheit; theme = s.settings.theme; layout = s.settings.layout
             }
         }
     }
