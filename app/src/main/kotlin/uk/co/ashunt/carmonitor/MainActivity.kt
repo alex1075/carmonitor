@@ -218,7 +218,14 @@ class MainActivity : ComponentActivity(), Actions {
     }
     override fun setAutostart(on: Boolean) { prefs.btAutostart = on }
     override fun importProfile() = pickFile("*/*", 13)
-    override fun exportProfile() = export(prefs.profileFile, "carmonitor-profile.json", "application/json")
+    override fun exportProfile() {
+        // Older profiles don't name their car: stamp the current one in, so importing it later restores the vehicle.
+        prefs.profile()?.let { p ->
+            if (p.vehicleRepo.isNullOrBlank() && prefs.vehicleRepo.isNotBlank())
+                prefs.profileFile.writeText(p.copy(vehicleRepo = prefs.vehicleRepo, signalsetFile = prefs.signalsetFile).toJson())
+        }
+        export(prefs.profileFile, "carmonitor-profile.json", "application/json")
+    }
     override fun syncWithHa() {
         toast("Syncing with Home Assistant…")
         Thread { val msg = HaSync.run(prefs); runOnUiThread { toast(msg); refresh() } }.start()
@@ -489,7 +496,20 @@ class MainActivity : ComponentActivity(), Actions {
         }.start()
     }
 
-    private fun pick(v: VehicleRef, all: List<VehicleRef>) {
+    /** An imported profile, saved for the car the app is set to (and stamped with it, so its export names it). */
+    private fun saveImportedProfile(p: uk.co.ashunt.carmonitor.core.VehicleProfile, vin: String) {
+        val merged = prefs.addSweep(vin, p.sweepHits)
+        val active = !p.isStale && p.results.values.any { it.support.name == "SUPPORTED" }
+        val car = prefs.vehicleRepo.takeIf { it.isNotBlank() }
+        if (active) prefs.profileFile.writeText(p.copy(sweepHits = merged, vehicleRepo = car ?: p.vehicleRepo,
+            signalsetFile = if (car != null) prefs.signalsetFile else p.signalsetFile).toJson())
+        refresh()
+        startService(Intent(this, ObdService::class.java).setAction(ObdService.ACTION_RELOAD))
+        toast((if (active) "Profile imported for ${prefs.vehicle()?.label ?: "generic OBD-II"} (no discovery needed). " else "Old-format profile: sweep hits kept. ") +
+            "$vin now has ${merged.size} sweep hits.")
+    }
+
+    private fun pick(v: VehicleRef, all: List<VehicleRef>, then: (() -> Unit)? = null) {
         val year = prefs.modelYear
         val busy = AlertDialog.Builder(this).setTitle(v.label)
             .setMessage("Downloading the OBDb signalset for $year…").setCancelable(false).show()
@@ -504,6 +524,7 @@ class MainActivity : ComponentActivity(), Actions {
                     prefs.selectVehicle(v, file)
                     refresh()
                     vehicleChanged()
+                    if (then != null) return@runOnUiThread then()
                     toast(if (known) "${v.label}: saved profile restored, no discovery needed. Topics: ${prefs.topicBase}"
                           else "${v.label}: $file for $year. Topics: ${prefs.topicBase}. Discovery runs on the next connect.")
                 }
@@ -560,12 +581,21 @@ class MainActivity : ComponentActivity(), Actions {
                     val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: return
                     val p = uk.co.ashunt.carmonitor.core.VehicleProfile.fromJson(text)
                     val vin = p.vin?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("profile has no VIN")
-                    val merged = prefs.addSweep(vin, p.sweepHits)
-                    val active = !p.isStale && p.results.values.any { it.support.name == "SUPPORTED" }
-                    if (active) prefs.profileFile.writeText(p.copy(sweepHits = merged).toJson())
-                    startService(Intent(this, ObdService::class.java).setAction(ObdService.ACTION_RELOAD))
-                    toast((if (active) "Profile imported (no discovery needed). " else "Old-format profile: sweep hits kept. ") +
-                        "$vin now has ${merged.size} sweep hits.")
+                    val repo = p.vehicleRepo?.takeIf { it.isNotBlank() }
+                    val v = repo?.let { ObdbCatalog.parseRepoName(it) }
+                    when {
+                        // The profile names its car: switch to it first, so the profile lands in that car's slot.
+                        v != null && repo != prefs.vehicleRepo -> pick(v, emptyList()) { saveImportedProfile(p, vin) }
+                        // An old profile without its car, and no car chosen: let the user pick it, starting from the VIN's make.
+                        v == null && prefs.vehicleRepo.isBlank() -> {
+                            saveImportedProfile(p, vin)
+                            val make = Wmi.make(vin)
+                            toast("This profile doesn't say which car it is: pick yours" + (make?.let { " ($it, from the VIN)" } ?: "") +
+                                ", then import the profile again.")
+                            search(make ?: "", false)
+                        }
+                        else -> saveImportedProfile(p, vin)
+                    }
                 }
                 14 -> {
                     val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: return
