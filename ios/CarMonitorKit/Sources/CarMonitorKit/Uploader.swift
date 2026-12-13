@@ -136,9 +136,11 @@ public actor Uploader {
             }
         }
         let code: Int
+        var reply = Data()
         do {
             let data = try JSONSerialization.data(withJSONObject: body)
-            code = try await post(url, data).0
+            let r = try await post(url, data)
+            code = r.0; reply = r.1
         } catch {
             fail("unreachable: \(error.localizedDescription)")
             return false
@@ -149,7 +151,10 @@ public actor Uploader {
             for (k, v) in d where defs[k] == v { defs[k] = nil }
             return true
         }
-        fail(code == 404 ? "webhook not found (404): check the URL" : code == 400 ? "integration rejected the data (400)" : "HTTP \(code)")
+        // HA says why it refused ({"ok": false, "error": "..."}): show it, or a 400 is a dead end.
+        let why = ((try? JSONSerialization.jsonObject(with: reply)) as? [String: Any])?["error"] as? String
+        fail(code == 404 ? "webhook not found (404): check the URL"
+             : code == 400 ? "integration rejected the data (400)" + (why.map { ": " + $0 } ?? "") : "HTTP \(code)")
         return false
     }
 
