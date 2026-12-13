@@ -12,6 +12,10 @@ data class DashSnapshot(
     fun first(vararg ids: String): Double? = ids.firstNotNullOfOrNull { numbers[it] }
 }
 
+/** One signal as the Live data screen shows it: name, value, unit, the command that reads it and its tier. */
+data class LiveRow(val id: String, val name: String, val value: String, val unit: String, val key: String,
+                   val tier: Int?, val atMs: Long)
+
 data class LoggerConfig(
     val publishDefaults: Boolean = true,        // DefaultSignals (core J1979 + OBDb suggestedMetric) get HA sensors
     val publishAll: Boolean = false,            // every supported signal gets a sensor
@@ -105,6 +109,22 @@ class LoggerEngine(
         })
     }
     internal fun tierOf(key: String) = tier[key]
+
+    private val signalMeta: Map<String, Pair<Signal, String>> by lazy {
+        val m = HashMap<String, Pair<Signal, String>>()
+        for (c in polled) for (s in c.signals) m.putIfAbsent(s.id, s to c.key)
+        m
+    }
+
+    /** Every signal read so far, for the Live data screen. Call on the engine's thread (as snapshot()). */
+    fun liveRows(): List<LiveRow> = values.map { (id, v) ->
+        val (sig, key) = signalMeta[id] ?: (null to "")
+        val text = when (val d = v.first) {
+            is Decoded.Num -> if (d.v == Math.rint(d.v) && kotlin.math.abs(d.v) < 1e9) d.v.toLong().toString() else "%.2f".format(java.util.Locale.UK, d.v)
+            is Decoded.Text -> d.v
+        }
+        LiveRow(id, sig?.name ?: id, text, HaDiscovery.unitSymbol(sig?.fmt?.unit) ?: "", key, tier[key], v.second)
+    }
     /** What one request polls: one command, or several fast service 01 PIDs asked for together. */
     private inner class PollUnit(val members: List<Command>) {
         val first = members.first()

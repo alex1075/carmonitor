@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The iPhone app's gauge icon, drawn as vectors for an adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+<group android:scaleX="0.0742" android:scaleY="0.0742" android:translateX="16.0" android:translateY="12.5">
+  <path android:pathData="M210.6,746.0 A348,348 0 0,1 701.5,280.1" android:strokeColor="#FFFFFFFF" android:strokeAlpha="1" android:strokeWidth="72" android:strokeLineCap="round" android:fillColor="#00000000"/>
+  <path android:pathData="M701.5,280.1 A348,348 0 0,1 813.4,746.0" android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.3" android:strokeWidth="72" android:strokeLineCap="round" android:fillColor="#00000000"/>
+  <path android:pathData="M299.0,695.0 L262.6,716.0 M266.0,572.0 L224.0,572.0 M299.0,449.0 L262.6,428.0 M389.0,359.0 L368.0,322.6 M512.0,326.0 L512.0,284.0 M635.0,359.0 L656.0,322.6 M725.0,449.0 L761.4,428.0 M758.0,572.0 L800.0,572.0 M725.0,695.0 L761.4,716.0" android:strokeColor="#FFFFFFFF" android:strokeAlpha="1" android:strokeWidth="22" android:strokeLineCap="round" android:fillColor="#00000000"/>
+  <path android:pathData="M512,572 L619.5,385.8" android:strokeColor="#FFFFFFFF" android:strokeAlpha="1" android:strokeWidth="30" android:strokeLineCap="round" android:fillColor="#00000000"/>
+  <path android:pathData="M460,572 a52,52 0 1,0 104,0 a52,52 0 1,0 -104,0" android:fillColor="#FFFFFFFF"/>
+</group>
+</vector>

@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity(), Actions {
     /** Live bits, twice a second (the fast poll tier runs at 0.5 s). */
     private fun tick() {
         model.state = Status.state; model.detail = Status.detail; model.mqtt = Status.mqtt
-        model.dash = Status.dash; model.log = Status.logText()
+        model.dash = Status.dash; model.log = Status.logText(); model.live = Status.liveRows
         ui.postDelayed({ tick() }, 500)
     }
 
@@ -164,6 +164,7 @@ class MainActivity : ComponentActivity(), Actions {
         val plan = p?.vin?.let { prefs.pollPlan(it) }
         model.planNote = if (p?.vin == null) "No VIN yet: discover first" else if (plan == null) "No poll plan for " + p?.vin
             else plan.tiers.size.toString() + " overrides for " + p?.vin
+        model.planTiers = plan?.tiers ?: emptyMap()
         model.gpsRecord = prefs.gpsRecord; model.gpsToHa = prefs.gpsToHa
         model.gpsNote = when {
             !prefs.gpsWanted -> ""
@@ -239,6 +240,26 @@ class MainActivity : ComponentActivity(), Actions {
         prefs.fastSlots = fast; prefs.mediumSlots = medium; refresh()
     }
     override fun importPollPlan() = pickFile("*/*", 14)
+
+    /** From Live data: put one command on a tier (null = back to the app's own), kept in this car's plan. */
+    override fun setTier(key: String, tier: Int?) {
+        val vin = prefs.profile()?.vin ?: return toast("No VIN yet: discover first")
+        val tiers = LinkedHashMap(prefs.pollPlan(vin)?.tiers ?: emptyMap())
+        if (tier == null) tiers.remove(key) else tiers[key] = tier
+        val f = uk.co.ashunt.carmonitor.core.PollPlan.file(prefs.pollPlanDir, vin)
+        if (tiers.isEmpty()) f.delete() else uk.co.ashunt.carmonitor.core.PollPlan.save(prefs.pollPlanDir, uk.co.ashunt.carmonitor.core.PollPlan(vin, tiers))
+        refresh()
+        if (prefs.connMode == "integration") Thread { HaSync.run(prefs) }.start()
+        toast(key + if (tier == null) ": back to its default tier" else ": polled " + uk.co.ashunt.carmonitor.core.PollPlan.NAMES[tier] + " from the next connect")
+    }
+
+    override fun removePollPlan() {
+        val vin = prefs.profile()?.vin ?: return toast("No VIN yet: discover first")
+        uk.co.ashunt.carmonitor.core.PollPlan.file(prefs.pollPlanDir, vin).delete()
+        refresh()
+        startService(Intent(this, ObdService::class.java).setAction(ObdService.ACTION_RELOAD))
+        toast("Poll plan removed for $vin")
+    }
     override fun exportPollPlan() {
         val vin = prefs.profile()?.vin
         if (vin == null) toast("No VIN yet: discover first")
