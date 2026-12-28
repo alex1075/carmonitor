@@ -32,7 +32,7 @@ height: 360        # optional, pixels
 # optional, your own basemap ({z}/{x}/{y}, plus {s} if the provider uses subdomains a/b/c):
 # tile_url: https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=YOUR_KEY
 # tile_url_dark: https://api.maptiler.com/maps/streets-v2-dark/{z}/{x}/{y}.png?key=YOUR_KEY
-# tile_attribution: '© MapTiler © OpenStreetMap contributors'
+# tile_attribution: '© MapTiler © OpenStreetMap contributors'   # plain text, HTML is shown as typed
 ```
 
 - **Drive**: every stored drive, newest first. Drives without GPS are greyed out (turn on *Send location to HA*).

@@ -11,6 +11,8 @@
   for fresher values in HA. Every row still arrives; shorter intervals only mean more requests. (#35)
 - Map card options `tile_url`, `tile_url_dark` and `tile_attribution` for your own basemap provider. (#37)
 ### Fixed
+- Map card: `tile_attribution` is escaped before it reaches Leaflet, which renders attributions as HTML. It is now plain
+  text only. (integration 0.3.1)
 - Map card showed "API KEY REQUIRED" tiles: CARTO now wants a key. It uses OpenStreetMap tiles, sending the referrer
   OSM requires that HA strips. (#37)
 - Android: a local `http://192.168.x.x:8123` Home Assistant or webhook URL always failed as unreachable, because Android

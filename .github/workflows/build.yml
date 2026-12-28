@@ -139,4 +139,6 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pytest-homeassistant-custom-component
+      # A plain install takes the newest habluetooth etc., which can break the fixtures: go back to the versions HA pins.
+      - run: pip install -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name("package_constraints.txt"))')" pytest-homeassistant-custom-component
       - run: PYTHONPATH=. python -m pytest -q -o asyncio_mode=auto tests/ha

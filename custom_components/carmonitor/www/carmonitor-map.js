@@ -49,6 +49,11 @@ function fmtNum(v) {
   return Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
 }
 
+// Leaflet writes attributions with innerHTML, so text from the card's config must not carry markup.
+function escapeHtml(v) {
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 class CarMonitorMap extends HTMLElement {
   setConfig(config) {
     this._config = Object.assign({height: 360}, config || {});
@@ -116,7 +121,8 @@ class CarMonitorMap extends HTMLElement {
         const custom = (dark === true && c.tile_url_dark) || c.tile_url;
         L.tileLayer(custom || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 19, subdomains: 'abc', referrerPolicy: 'strict-origin-when-cross-origin',
-          attribution: c.tile_attribution || '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          attribution: c.tile_attribution ? escapeHtml(c.tile_attribution) :
+            '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
           className: dark === true && !custom ? 'cm-dark' : '',
         }).addTo(this._map);
         this._map.setView([this._hass.config.latitude, this._hass.config.longitude], 12);
